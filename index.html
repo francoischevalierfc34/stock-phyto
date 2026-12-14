@@ -829,7 +829,7 @@ function productForm(p) {
     '<label class="f">Unité</label><div class="seg" id="p_un"><button data-a="punit" data-u="L" class="' + (u === "L" ? "on" : "") + '">Litres</button><button data-a="punit" data-u="kg" class="' + (u === "kg" ? "on" : "") + '">Kilos</button><button data-a="punit" data-u="diffuseurs" class="' + (u === "diffuseurs" ? "on" : "") + '">Diffuseurs</button></div>' +
     '<p class="muted" style="font-size:13px;margin:4px 2px 0">« Diffuseurs » : confusion sexuelle, compté à l\'unité (contenant : paquet).</p>' +
     '<label class="f">Contenant</label><div class="seg" id="p_ct">' + [["bidon", "Bidon"], ["sac", "Sac"], ["boite", "Boîte"], ["paquet", "Paquet"]].map(([k, l]) => '<button data-a="punit" data-u="' + k + '" class="' + ((p.contenant || "bidon") === k ? "on" : "") + '">' + l + "</button>").join("") + "</div>" +
-    '<label class="f">Contenance d\'un contenant <small>(en L, kg ou nombre de diffuseurs par paquet). Plusieurs formats sous le même code-barre ? Séparez-les par « ; », ex. 1 ; 5</small></label><input class="in" id="p_cont" inputmode="decimal" value="' + esc(pFormats(p).length ? [+p.contenance > 0 ? +p.contenance : null, ...pFormats(p).filter(x => x !== +p.contenance)].filter(Boolean).map(x => String(x).replace(".", ",")).join(" ; ") : "") + '" placeholder="ex. 5   ou   1 ; 5">' +
+    '<label class="f">Contenance d\'un contenant <small>(en L, kg ou nombre de diffuseurs par paquet). Plusieurs formats sous le même code-barre ? Séparez-les par un tiret ou un espace, ex. 1-5</small></label><input class="in" id="p_cont" inputmode="decimal" value="' + esc(pFormats(p).length ? [+p.contenance > 0 ? +p.contenance : null, ...pFormats(p).filter(x => x !== +p.contenance)].filter(Boolean).map(x => String(x).replace(".", ",")).join(" - ") : "") + '" placeholder="ex. 5   ou   1-5">' +
     '<label class="f">Code(s)-barre <small>(séparés par des virgules)</small></label><div class="row" style="gap:8px"><input class="in" id="p_ean" inputmode="numeric" value="' + esc((p.eans || []).join(", ")) + '"><button class="btn" style="flex:none;min-height:52px;font-size:22px" data-a="scanEan">📷</button></div>' +
     '<label class="f">N° AMM <small>(pour les alertes de fin d\'utilisation)</small></label><div class="row" style="gap:8px"><input class="in" id="p_amm" inputmode="numeric" value="' + esc(p.amm || "") + '"><button class="btn" style="flex:none;min-height:52px" data-a="ephySearch">🔍 E-Phy</button></div>' +
     '<div id="p_ephy" class="muted" style="font-size:14px;margin-top:6px">' + ephyLine(p.ephy, p.amm) + "</div>" +
@@ -876,7 +876,8 @@ async function ephySearch() {
 }
 function readProductForm() {
   const on = $("#p_un .on");
-  const fl = $("#p_cont").value.split(/[;\/]+|\s+et\s+|\s+ou\s+/).map(x => parseN(x.trim())).filter(x => x > 0);
+  // séparateurs acceptés : tiret, espace, « ; », « / », « et », « ou » (la virgule reste le séparateur décimal : 0,5)
+  const fl = $("#p_cont").value.split(/[;\/\-–—\s]+/).map(x => parseN(x.trim())).filter(x => x > 0);
   const cont = fl.length ? fl[0] : NaN, seuil = parseN($("#p_seuil").value);
   return {
     p_formats: fl,
@@ -1228,7 +1229,8 @@ function invCard(pid) {
   h += '<div class="row" style="align-items:flex-start"><div><div style="font-weight:700;font-size:18px">' + esc(p.nom) + "</div>" +
     '<div class="muted" style="font-size:14px">' + (blind() ? "" : "Stock théorique : <b>" + fmtN(st) + " " + esc(u) + "</b> · ") + (c > 0 ? ctw(p) + " de " + esc(fmtsTxt(p)) : "") +
     (p.invLe ? "<br>Dernier inventaire : " + fmtDate(p.invLe) : "") + "</div></div>" +
-    (it.done ? '<button class="btn sm ghost" style="flex:none" data-a="invUndo" data-id="' + esc(pid) + '">Annuler</button>' : "") + "</div>";
+    (it.done ? '<button class="btn sm ghost" style="flex:none" data-a="invUndo" data-id="' + esc(pid) + '">Annuler</button>' : "") +
+    (isDec() && !S.f.req ? '<button class="btn sm ghost" style="flex:none" data-a="go" data-v="produit:' + esc(pid) + '" aria-label="Modifier le produit">✏️</button>' : "") + "</div>";
   if (c > 0) h += '<div class="seg" style="margin-top:10px"><button data-a="invMode" data-id="' + esc(pid) + '" data-m="bidons" class="' + (it.mode === "bidons" ? "on" : "") + '">' + cap(ctP(p)) + '</button><button data-a="invMode" data-id="' + esc(pid) + '" data-m="direct" class="' + (it.mode === "direct" ? "on" : "") + '">' + (u === "kg" ? "Kilos" : "Litres") + "</button></div>";
   if (it.mode === "bidons" && c > 0) {
     for (const fc of fs) h += '<div class="row" style="margin-top:12px;align-items:center"><b>' + cap(ctP(p)) + (fem(p) ? " pleines" : " pleins") + (m ? " de " + fmtN(fc) + " " + esc(u) : "") + '</b><div class="stepper" style="flex:none;gap:6px">' +
