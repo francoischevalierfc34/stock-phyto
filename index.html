@@ -356,6 +356,7 @@ async function startSession(token) {
   await reload(); go("home");
 }
 async function logout() {
+  S.vg = null;
   const t = S.token; S.token = null; S.me = null; store.del("phyto.token");
   if (t) api("logout", { p_token: t }).catch(() => {});
   showLogin();
@@ -704,7 +705,8 @@ VIEWS.home = {
         '<button class="big" data-a="go" data-v="ephy"><span class="ic">📚</span>Données E-Phy</button>' +
         '<button class="big" data-a="go" data-v="registre"><span class="ic">📒</span>Registre phyto</button>' +
         '<button class="big" data-a="go" data-v="ents"><span class="ic">🏢</span>Exploitations</button>' +
-        "</div>" + '<button class="big" style="margin-top:10px" data-a="go" data-v="print"><span class="ic">🖨️</span><span>Imprimer l\'état du stock<span class="sub">Stock, statuts E-Phy, personnes et n° Certiphyto</span></span></button>';
+        "</div>" + (canAdmin() ? '<button class="big" style="margin-top:10px;border:2px solid var(--acc)" data-a="go" data-v="verger"><span class="ic">🌳</span><span>Mon verger<span class="sub">Stades, pluie, renouvellements · visible par vous seul</span></span></button>' : "") +
+        '<button class="big" style="margin-top:10px" data-a="go" data-v="print"><span class="ic">🖨️</span><span>Imprimer l\'état du stock<span class="sub">Stock, statuts E-Phy, personnes et n° Certiphyto</span></span></button>';
     } else {
       for (const [id, d] of Object.entries(S.demandes || {}).filter(([, d]) => d.statut === "ouverte" && d.userId === S.me.id)) {
         const nb = d.produits ? d.produits.length : activeProducts().length;
@@ -2709,6 +2711,365 @@ async function saveUser() {
 }
 
 /* ===================== Actions (clics) ===================== */
+/* ===================== Mon verger (administrateur seul) ===================== */
+const VG_CIBLES = ["Tavelure", "Oïdium", "Puceron cendré", "Pucerons (autres)", "Carpocapse", "Tordeuses", "Feu bactérien", "Moniliose",
+  "Psylle", "Acariens", "Chancres", "Maladies de conservation", "Cochenilles", "Hoplocampe"];
+const VG_DEF = { lieu: "Mudaison (34130)", lat: 43.648, lon: 4.041, parcelles: [], rt: true, finPrimaires: "" };
+const vgNorm = t => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+function vgCfg() { return { ...VG_DEF, ...((S.vg && S.vg.data && S.vg.data.cfg) || {}) }; }
+async function vgLoad(force) {
+  S.vg = S.vg || {};
+  if (!S.vg.data || force || Date.now() - (S.vg.dataAt || 0) > 60000) { S.vg.data = await api("verger_get", { p_token: S.token }); S.vg.dataAt = Date.now(); }
+  const c = vgCfg();
+  const key = c.lat + "," + c.lon;
+  if (!S.vg.meteo || S.vg.meteoKey !== key || Date.now() - S.vg.meteoAt > 30 * 60000) {
+    try { S.vg.meteo = await vgMeteo(c.lat, c.lon); S.vg.meteoKey = key; S.vg.meteoAt = Date.now(); S.vg.meteoErr = ""; }
+    catch (e) { S.vg.meteoErr = "Météo indisponible (" + (e.message || "réseau") + ")."; }
+  }
+}
+// Open-Meteo : pluie horaire des 60 derniers jours + 7 jours de prévision, heure de Paris.
+async function vgMeteo(lat, lon) {
+  const u = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon +
+    "&hourly=precipitation&daily=precipitation_sum,precipitation_probability_max,temperature_2m_min,temperature_2m_max" +
+    "&past_days=60&forecast_days=7&timezone=Europe%2FParis";
+  const r = await fetch(u);
+  if (!r.ok) throw new Error("Open-Meteo " + r.status);
+  const j = await r.json();
+  if (!j.hourly || !j.hourly.time) throw new Error("réponse inattendue");
+  return j;
+}
+// Heure locale « YYYY-MM-DDTHH:MM » (les heures Open-Meteo sont en heure de Paris).
+function vgNow() {
+  const p = new Intl.DateTimeFormat("fr-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })
+    .formatToParts(new Date()).reduce((o, x) => (o[x.type] = x.value, o), {});
+  return p.year + "-" + p.month + "-" + p.day + "T" + (p.hour === "24" ? "00" : p.hour) + ":" + p.minute;
+}
+// Pluie (mm) tombée entre t1 (exclu) et t2 (inclus). La valeur horaire Open-Meteo couvre l'heure qui précède l'horodatage.
+function vgRain(t1, t2) {
+  const m = S.vg && S.vg.meteo; if (!m) return null;
+  let s = 0; const T = m.hourly.time, P = m.hourly.precipitation;
+  for (let i = 0; i < T.length; i++) if (T[i] > t1 && T[i] <= t2) s += +P[i] || 0;
+  return Math.round(s * 10) / 10;
+}
+function vgAddH(t, h) { const d = new Date(t + ":00Z"); d.setUTCHours(d.getUTCHours() + h); return d.toISOString().slice(0, 16); }
+function vgTreatTime(l) { const h = /^\d{1,2}:\d{2}$/.test(l.heureFin || "") ? l.heureFin : /^\d{1,2}:\d{2}$/.test(l.heureDebut || "") ? l.heureDebut : "12:00"; return l.date + "T" + h.padStart(5, "0"); }
+function vgCovers(l, cible) {
+  const pr = ((S.vg.data || {}).params || {})[l.produitId];
+  if (pr && (pr.cibles || []).includes(cible)) return true;
+  return vgNorm(l.cible).includes(vgNorm(cible)) || (cible === "Puceron cendré" && /puceron cendre|dysaphis/.test(vgNorm(l.cible)));
+}
+// État de protection d'une parcelle pour une cible.
+function vgStatus(pid, cible) {
+  const c = vgCfg(), d = S.vg.data || {}, now = vgNow();
+  const l = (d.registre || []).find(x => x.parcelleId === pid && vgCovers(x, cible));
+  if (cible === "Tavelure" && c.rt && c.finPrimaires && now.slice(0, 10) > c.finPrimaires)
+    return { k: "off", txt: "Variétés RT : contaminations primaires terminées (" + fmtDate(c.finPrimaires) + "), pas de renouvellement systématique.", l };
+  if (!l) return { k: "none", txt: "Aucun traitement enregistré pour cette cible." };
+  const pr = (d.params || {})[l.produitId] || {};
+  const t = vgTreatTime(l), days = Math.floor((Date.parse(now + ":00Z") - Date.parse(t + ":00Z")) / 86400000);
+  const rain = vgRain(t, now), next48 = vgRain(now, vgAddH(now, 48));
+  const L = +pr.lessivage || 0, P = +pr.persistance || 0;
+  const info = { l, days, rain, next48, L, P };
+  if (!L && !P) return { ...info, k: "noparam", txt: "Persistance et lessivage de « " + l.produitNom + " » à renseigner." };
+  if (L && rain != null && rain >= L) return { ...info, k: "red", txt: "Lessivé : " + fmtN(rain) + " mm depuis le traitement (seuil " + fmtN(L) + " mm)." };
+  if (P && days >= P) return { ...info, k: "red", txt: "Fin de persistance : " + days + " j (prévu " + P + " j)." };
+  if (L && rain != null && next48 != null && rain + next48 >= L) return { ...info, k: "orange", txt: "Pluie annoncée : " + fmtN(next48) + " mm sous 48 h, le seuil de " + fmtN(L) + " mm sera dépassé (" + fmtN(rain) + " mm déjà tombés)." };
+  if (P && days >= P - 2) return { ...info, k: "orange", txt: "Persistance bientôt atteinte : " + days + " j sur " + P + "." };
+  return { ...info, k: "green", txt: "Protégé : " + days + " j" + (P ? " / " + P : "") + (rain != null ? " · " + fmtN(rain) + " mm" + (L ? " / " + fmtN(L) : "") : "") + "." };
+}
+const VG_COL = { red: "var(--bad)", orange: "#d98a00", green: "var(--ok, #2e7d32)", none: "#888", noparam: "#888", off: "#5b7fa8" };
+const VG_LBL = { red: "À renouveler", orange: "À surveiller", green: "Protégé", none: "—", noparam: "Paramètres manquants", off: "Phase secondaire" };
+function vgMeteoHtml() {
+  const m = S.vg && S.vg.meteo, c = vgCfg();
+  if (!m) return '<div class="note warn">' + esc((S.vg && S.vg.meteoErr) || "Météo en cours de chargement…") + "</div>";
+  const today = vgNow().slice(0, 10), D = m.daily, idx = D.time.indexOf(today);
+  const past = D.time.map((t, i) => [t, D.precipitation_sum[i]]).filter(([t]) => t < today).slice(-7);
+  const fut = D.time.map((t, i) => [t, D.precipitation_sum[i], D.precipitation_probability_max[i], D.temperature_2m_min[i], D.temperature_2m_max[i]]).filter(([t]) => t >= today).slice(0, 6);
+  const mx = Math.max(5, ...past.map(x => +x[1] || 0), ...fut.map(x => +x[1] || 0));
+  const bar = (v, col) => '<div style="height:60px;display:flex;align-items:flex-end;justify-content:center"><div style="width:70%;background:' + col + ';border-radius:4px 4px 0 0;height:' + Math.max(2, Math.round((+v || 0) / mx * 60)) + 'px"></div></div>';
+  const day = t => ["di", "lu", "ma", "me", "je", "ve", "sa"][new Date(t + "T12:00:00Z").getUTCDay()] + " " + t.slice(8, 10);
+  let h = '<div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><b>🌧️ Pluie à ' + esc(c.lieu || "") + "</b><small class=\"muted\">Open-Meteo · modèle, pas une station</small></div>";
+  h += '<div style="display:grid;grid-template-columns:repeat(' + (past.length + fut.length) + ',1fr);gap:2px;margin-top:8px;font-size:11px;text-align:center">';
+  h += past.map(([t, v]) => "<div>" + bar(v, "#7aa7d6") + "<b>" + fmtN(v || 0) + "</b><br><span class=\"muted\">" + day(t) + "</span></div>").join("");
+  h += fut.map(([t, v, p], i) => '<div style="' + (i === 0 ? "border-left:2px dashed #999;" : "") + '">' + bar(v, "#2f5f9a") + "<b>" + fmtN(v || 0) + "</b><br><span class=\"muted\">" + (i === 0 ? "auj." : day(t)) + "</span>" + (p != null ? '<br><span style="color:#2f5f9a">' + p + " %</span>" : "") + "</div>").join("");
+  h += "</div>";
+  const r24 = vgRain(vgAddH(vgNow(), -24), vgNow()), n48 = vgRain(vgNow(), vgAddH(vgNow(), 48));
+  h += '<p style="margin:8px 0 0;font-size:14px">Dernières 24 h : <b>' + fmtN(r24 || 0) + " mm</b> · Prochaines 48 h : <b>" + fmtN(n48 || 0) + " mm</b> annoncés</p></div>";
+  return h;
+}
+VIEWS.verger = {
+  html() {
+    let h = topbar("Mon verger", "home");
+    if (!canAdmin()) return h + '<div class="note bad">Espace réservé à l\'administrateur.</div>';
+    h += "<h1>🌳 Mon verger</h1>";
+    if (!S.vg || !S.vg.data) return h + '<div class="spin"></div><p class="center muted">Chargement…</p>';
+    const c = vgCfg(), parcs = (c.parcelles || []).filter(id => S.parcelles[id]);
+    h += vgMeteoHtml();
+    if (!parcs.length) return h + '<div class="note info">Choisissez d\'abord les parcelles de votre verger dans les réglages.</div><button class="btn pri full" data-a="go" data-v="vgset">⚙️ Réglages</button>';
+    // cibles suivies = celles des produits paramétrés + celles vues dans le registre
+    const d = S.vg.data, used = new Set();
+    for (const p of Object.values(d.params || {})) (p.cibles || []).forEach(x => used.add(x));
+    for (const l of d.registre || []) VG_CIBLES.forEach(x => { if (vgCovers(l, x)) used.add(x); });
+    if (c.rt) used.add("Tavelure");
+    const cibles = VG_CIBLES.filter(x => used.has(x));
+    h += vgStadesHtml();
+    h += "<h2>Protection en cours</h2>";
+    if (c.rt) h += '<p class="muted" style="font-size:14px;margin-top:-6px">Variétés RT : tavelure suivie ' + (c.finPrimaires ? "jusqu'au " + fmtDate(c.finPrimaires) + " (fin des contaminations primaires)" : "normalement — indiquez la fin des contaminations primaires dans les réglages quand le BSV l'annonce") + ".</p>";
+    if (!cibles.length) h += '<div class="note info">Aucune cible suivie pour l\'instant. Renseignez les cibles, la persistance et le lessivage de vos produits (bouton ci-dessous), puis enregistrez vos traitements dans le registre.</div>';
+    for (const ci of cibles) {
+      const rows = parcs.map(pid => [pid, vgStatus(pid, ci)]);
+      const worst = ["red", "orange", "noparam", "none", "green", "off"].find(k => rows.some(([, r]) => r.k === k)) || "none";
+      h += '<div class="card" style="border-left:6px solid ' + VG_COL[worst] + '"><div class="row" style="justify-content:space-between"><b style="font-size:17px">' + esc(ci) + '</b><span class="badge" style="margin:0;background:' + VG_COL[worst] + ';color:#fff">' + VG_LBL[worst] + "</span></div>";
+      for (const [pid, r] of rows) h += '<div style="margin-top:8px;font-size:14px"><b>' + esc(S.parcelles[pid].nom) + "</b>" + (r.l ? ' · <span class="muted">' + esc(r.l.produitNom) + " le " + fmtDate(r.l.date) + "</span>" : "") +
+        '<br><span style="color:' + VG_COL[r.k] + '">● </span>' + esc(r.txt) + "</div>";
+      h += "</div>";
+    }
+    h += "<h2>Programme de traitements</h2><div class=\"note info\">En préparation : il sera construit à partir du calendrier SudArbo (produits, doses et stades pour pommier, poirier, prunier).</div>";
+    h += '<div class="grid2" style="margin-top:12px"><button class="big" data-a="go" data-v="vgprods"><span class="ic">🧪</span>Persistance et lessivage des produits</button><button class="big" data-a="go" data-v="vgset"><span class="ic">⚙️</span>Réglages</button></div>';
+    h += '<p class="muted" style="font-size:13px">Aide à la décision : les seuils de lessivage et de persistance sont ceux que vous saisissez (étiquettes, fiches techniques, conseiller). La pluie vient d\'un modèle météo (Open-Meteo) au point choisi, pas d\'un pluviomètre : en cas d\'orage localisé, vérifiez sur place.</p>';
+    h += '<button class="btn full" data-a="vgRefresh">🔄 Actualiser la météo</button>';
+    return h;
+  },
+  async after() {
+    if (!canAdmin()) return;
+    const b = S.vg ? [S.vg.dataAt, S.vg.meteoAt, S.vg.meteoErr] : [];
+    try { await vgLoad(); } catch (e) { toast(e.message, "err", 5000); }
+    if (S.view === "verger" && (b[0] !== S.vg.dataAt || b[1] !== S.vg.meteoAt || b[2] !== S.vg.meteoErr)) render();
+  }
+};
+VIEWS.vgset = {
+  html() {
+    let h = topbar("Réglages du verger", "verger");
+    if (!S.vg || !S.vg.data) { vgLoad().then(() => S.view === "vgset" && render()).catch(e => toast(e.message, "err")); return h + '<div class="spin"></div>'; }
+    const c = S.f.cfg || (S.f.cfg = { ...vgCfg(), parcelles: [...(vgCfg().parcelles || [])] });
+    h += "<h1>Réglages du verger</h1>";
+    h += '<label class="f">Lieu (pour la météo)</label><input class="in" id="vg_lieu" value="' + esc(c.lieu) + '">' +
+      '<div class="row"><div><label class="f">Latitude</label><input class="in" id="vg_lat" inputmode="decimal" value="' + esc(String(c.lat).replace(".", ",")) + '"></div>' +
+      '<div><label class="f">Longitude</label><input class="in" id="vg_lon" inputmode="decimal" value="' + esc(String(c.lon).replace(".", ",")) + '"></div></div>' +
+      '<p class="muted" style="font-size:13px">Par défaut : Mudaison (43,648 N ; 4,041 E). Mettez les coordonnées de la parcelle si vous les connaissez.</p>';
+    h += "<h2>Variétés résistantes tavelure</h2>" +
+      '<label class="tog"><span>Mon verger est en variétés RT</span><input type="checkbox" id="vg_rt" ' + (c.rt ? "checked" : "") + "></label>" +
+      '<label class="f">Fin des contaminations primaires <small>(d\'après le BSV ou votre modèle ; laisser vide tant qu\'elles durent)</small></label><input class="in" type="date" id="vg_fin" value="' + esc(c.finPrimaires || "") + '">' +
+      '<p class="muted" style="font-size:13px">Avant cette date, la tavelure est suivie comme sur une variété sensible. Après, plus d\'alerte de renouvellement tavelure (les autres cibles restent suivies).</p>';
+    h += "<h2>Parcelles de mon verger</h2>";
+    const byEnt = {};
+    for (const [id, p] of Object.entries(S.parcelles || {})) if (p.actif !== false) (byEnt[p.entrepriseId || ""] = byEnt[p.entrepriseId || ""] || []).push([id, p]);
+    if (!Object.keys(byEnt).length) h += '<div class="note warn">Aucune parcelle enregistrée : créez-les d\'abord dans Exploitations.</div>';
+    for (const [eid, ps] of Object.entries(byEnt)) {
+      h += '<div class="muted" style="margin:10px 2px 4px">' + esc(((S.entreprises || {})[eid] || {}).nom || "Sans exploitation") + "</div>";
+      h += ps.map(([id, p]) => '<label class="it" style="cursor:pointer"><input type="checkbox" data-vgp="' + esc(id) + '" ' + (c.parcelles.includes(id) ? "checked" : "") + ' style="width:24px;height:24px"><div class="nm" style="margin-left:10px">' + esc(p.nom) + '<small>' + esc(p.culture || "") + "</small></div><div class=\"qty\">" + surfTxt(p) + "</div></label>").join("");
+    }
+    h += '<div style="margin-top:16px"><button class="btn pri full" data-a="vgSaveCfg">Enregistrer</button></div>';
+    return h;
+  }
+};
+VIEWS.vgprods = {
+  html() {
+    let h = topbar("Produits : persistance et lessivage", "verger");
+    if (!S.vg || !S.vg.data) { vgLoad().then(() => S.view === "vgprods" && render()).catch(e => toast(e.message, "err")); return h + '<div class="spin"></div>'; }
+    const P = S.vg.data.params || {};
+    h += "<h1>Persistance et lessivage</h1><p class=\"muted\">Pour chaque produit : les cibles qu'il couvre, sa durée de protection et la pluie qui le lessive. Ce sont ces valeurs qui déclenchent les alertes de renouvellement.</p>";
+    const ps = activeProducts().filter(([, p]) => !isDiff(p)).sort((a, b) => a[1].nom.localeCompare(b[1].nom));
+    if (!ps.length) h += '<div class="note info">Aucun produit en stock.</div>';
+    h += '<div class="list">' + ps.map(([id, p]) => { const x = P[id] || {};
+      return '<button class="it" data-a="go" data-v="vgprod:' + esc(id) + '"><div class="nm">' + esc(p.nom) + "<small>" + ((x.cibles || []).length ? esc(x.cibles.join(", ")) : "cibles non renseignées") + '</small></div><div class="qty" style="font-size:14px">' + (x.persistance ? x.persistance + " j" : "— j") + "<small>" + (x.lessivage ? fmtN(x.lessivage) + " mm" : "— mm") + "</small></div></button>"; }).join("") + "</div>";
+    return h;
+  }
+};
+VIEWS.vgprod = {
+  html() {
+    const p = S.produits[S.f.pid]; let h = topbar("Paramètres produit", "vgprods");
+    if (!p || !S.vg || !S.vg.data) return h + '<div class="note bad">Produit introuvable.</div>';
+    const x = S.f.x || (S.f.x = { ...((S.vg.data.params || {})[S.f.pid] || {}), cibles: [...(((S.vg.data.params || {})[S.f.pid] || {}).cibles || [])] });
+    h += "<h1>" + esc(p.nom) + "</h1>";
+    h += '<label class="f">Cibles couvertes</label><div style="display:flex;flex-wrap:wrap;gap:6px">' + VG_CIBLES.map(c => '<button class="btn sm' + (x.cibles.includes(c) ? " pri" : "") + '" data-a="vgCible" data-c="' + esc(c) + '">' + esc(c) + "</button>").join("") + "</div>";
+    h += '<div class="row"><div><label class="f">Persistance <small>(jours)</small></label><input class="in" id="vp_per" inputmode="numeric" value="' + esc(x.persistance ?? "") + '" placeholder="ex. 7"></div>' +
+      '<div><label class="f">Lessivé à partir de <small>(mm de pluie)</small></label><input class="in" id="vp_les" inputmode="decimal" value="' + esc(x.lessivage != null ? String(x.lessivage).replace(".", ",") : "") + '" placeholder="ex. 25"></div></div>';
+    h += '<label class="f">Note <small>(facultatif : source de la valeur, remarque)</small></label><input class="in" id="vp_note" value="' + esc(x.note || "") + '">';
+    h += '<p class="muted" style="font-size:13px">Je ne remplis pas ces valeurs à votre place : prenez-les sur l\'étiquette, la fiche technique ou auprès de votre conseiller. Elles pourront être préremplies à partir du calendrier SudArbo quand je l\'aurai.</p>';
+    h += '<div style="margin-top:14px"><button class="btn pri full" data-a="vgSaveParam">Enregistrer</button></div>';
+    return h;
+  }
+};
+/* ---- Stades phénologiques BBCH (Meier et al., JKI) ----
+   Les lettres Fleckinger (A, B, C…) sont des correspondances usuelles et approximatives. */
+const BBCH_POME = [
+  [0, "A", "Dormance", "Bourgeons fermés, couverts d'écailles brunes"],
+  [1, "B", "Début du gonflement", "Les bourgeons commencent à gonfler, écailles allongées"],
+  [3, "B", "Fin du gonflement", "Écailles claires, légèrement écartées"],
+  [7, "C", "Début du débourrement", "Premières pointes vertes visibles"],
+  [9, "C", "Pointe verte", "Extrémités vertes des feuilles d'environ 5 mm"],
+  [10, "C3", "Oreille de souris", "Feuilles vertes d'environ 10 mm, premières feuilles s'écartant"],
+  [53, "D", "Bouquet floral visible", "Éclatement : boutons floraux visibles au cœur des feuilles"],
+  [55, "D", "Boutons floraux visibles", "Boutons serrés, encore fermés"],
+  [56, "E", "Boutons séparés", "Les pédoncules s'allongent, les boutons s'écartent"],
+  [57, "E2", "Pétales visibles", "Sépales ouverts, pointes des pétales visibles"],
+  [59, "E2", "Ballon", "La plupart des fleurs en ballon, pétales formant une boule"],
+  [61, "F", "Début floraison", "Environ 10 % des fleurs ouvertes"],
+  [65, "F2", "Pleine floraison", "Au moins 50 % des fleurs ouvertes, premiers pétales qui tombent"],
+  [67, "G", "Défloraison", "La majorité des pétales est tombée"],
+  [69, "H", "Fin de floraison", "Tous les pétales sont tombés"],
+  [71, "I", "Nouaison, fruits ≤ 10 mm", "Chute des fruits après floraison"],
+  [72, "J", "Fruits ≤ 20 mm", ""],
+  [73, "J", "Deuxième chute", "Chute physiologique (juin)"],
+  [74, "J", "Fruits ≤ 40 mm, stade T", "Fruit dressé, la base du fruit et le pédoncule forment un T"],
+  [75, "", "50 % du calibre final", ""],
+  [77, "", "70 % du calibre final", ""],
+  [79, "", "90 % du calibre final", ""],
+  [81, "", "Début de maturation", "Apparition de la couleur variétale"],
+  [85, "", "Maturation avancée", "La couleur variétale s'intensifie"],
+  [87, "", "Maturité de cueillette", ""],
+  [91, "", "Fin de croissance des pousses", "Bourgeon terminal formé, feuillage encore vert"],
+  [93, "", "Début de chute des feuilles", ""],
+  [97, "", "Toutes les feuilles tombées", "Repos hivernal"]];
+const BBCH_STONE = [
+  [0, "A", "Dormance", "Bourgeons fermés, écailles brun foncé"],
+  [1, "B", "Début du gonflement", "Bourgeons floraux qui gonflent"],
+  [3, "B", "Fin du gonflement", "Écailles claires visibles"],
+  [53, "C", "Éclatement des bourgeons", "Écailles écartées, boutons verts visibles"],
+  [55, "D", "Boutons floraux visibles", "Boutons isolés sur pédoncules courts, encore fermés"],
+  [57, "D", "Pétales visibles", "Sépales ouverts, pointes blanches des pétales visibles"],
+  [59, "E", "Ballon", "La plupart des fleurs en ballon"],
+  [61, "F", "Début floraison", "Environ 10 % des fleurs ouvertes"],
+  [65, "F", "Pleine floraison", "Au moins 50 % des fleurs ouvertes, premiers pétales qui tombent"],
+  [67, "G", "Défloraison", "La majorité des pétales est tombée"],
+  [69, "G", "Fin de floraison", "Tous les pétales sont tombés"],
+  [71, "H", "Ovaire en croissance", "Chute des fruits après floraison"],
+  [72, "I", "Chute de la collerette", "Ovaire vert entouré de la couronne de sépales qui se dessèche"],
+  [73, "J", "Deuxième chute", ""],
+  [75, "", "50 % du calibre final", ""],
+  [77, "", "70 % du calibre final", ""],
+  [79, "", "90 % du calibre final", ""],
+  [81, "", "Début de coloration", ""],
+  [85, "", "Coloration avancée", ""],
+  [87, "", "Maturité de cueillette", ""],
+  [89, "", "Maturité de consommation", ""],
+  [91, "", "Fin de croissance des pousses", ""],
+  [93, "", "Début de chute des feuilles", ""],
+  [97, "", "Toutes les feuilles tombées", "Repos hivernal"]];
+const BBCH_REF = "https://www.julius-kuehn.de/media/Veroeffentlichungen/bbch%20epaper%20fr/page.pdf";
+function vgEsp(p) { const c = vgNorm((p || {}).culture); return /poir/.test(c) ? "poirier" : /prun|cerisi|abricot|pech/.test(c) ? "prunier" : "pommier"; }
+const vgScale = esp => esp === "prunier" ? BBCH_STONE : BBCH_POME;
+function vgStage(esp, code) { return vgScale(esp).find(x => x[0] === +code) || [code, "", "BBCH " + code, ""]; }
+function vgStageTxt(esp, code) { const s = vgStage(esp, code); return "BBCH " + String(code).padStart(2, "0") + (s[1] ? " (" + s[1] + ")" : "") + " · " + s[2]; }
+// Pictogramme dessiné (original, simplifié) d'un stade.
+function vgPicto(esp, code, sz) {
+  code = +code; sz = sz || 64;
+  const petal = esp === "pommier" ? "#f6c6d4" : "#ffffff", bud = esp === "pommier" ? "#e46a8c" : "#f2f2ea";
+  const fruitCol = code >= 81 ? (esp === "prunier" ? "#5b2d6e" : esp === "poirier" ? "#d9c24a" : "#c8352f") : "#8cbf3f";
+  const brown = "#7a5434", leafG = "#4f9a3a";
+  let g = '<path d="M60 118 C60 95 58 80 60 62" stroke="' + brown + '" stroke-width="7" fill="none" stroke-linecap="round"/>';
+  const leaf = (x, y, a, L) => '<ellipse cx="' + x + '" cy="' + y + '" rx="' + (L * 0.32) + '" ry="' + (L / 2) + '" fill="' + leafG + '" transform="rotate(' + a + ' ' + x + ' ' + (y + L / 2) + ')"/>';
+  const flower = (x, y, r, open) => { let h = ""; for (let i = 0; i < 5; i++) { const a = i * 72 * Math.PI / 180; h += '<circle cx="' + (x + Math.cos(a) * r * (open ? 0.75 : 0.35)) + '" cy="' + (y + Math.sin(a) * r * (open ? 0.75 : 0.35)) + '" r="' + r * (open ? 0.55 : 0.45) + '" fill="' + petal + '" stroke="#c9a1ad" stroke-width="0.8"/>'; } return h + '<circle cx="' + x + '" cy="' + y + '" r="' + r * 0.25 + '" fill="#e8c341"/>'; };
+  if (code <= 3) {               // bourgeon d'hiver qui gonfle
+    const w = code === 0 ? 9 : code === 1 ? 11 : 13;
+    g += '<path d="M' + (60 - w) + ' 64 Q60 ' + (64 - w * 3.2) + ' ' + (60 + w) + ' 64 Z" fill="' + (code === 3 ? "#a7845c" : "#6b4428") + '"/>';
+    if (code >= 1) g += '<path d="M60 64 L60 ' + (64 - w * 2.4) + '" stroke="#c9a77d" stroke-width="1.5"/>';
+  } else if (code <= 10 || (esp === "prunier" && code === 53)) {   // débourrement, pointe verte, oreille de souris
+    g += '<path d="M50 66 Q60 44 70 66 Z" fill="#8d6a45"/>';
+    if (esp === "prunier") { g += '<circle cx="54" cy="44" r="6" fill="#a8cf72"/><circle cx="66" cy="42" r="6" fill="#a8cf72"/>'; }
+    else if (code === 7) g += '<path d="M56 50 Q60 36 64 50 Z" fill="#9fd06a"/>';
+    else if (code === 9) g += '<path d="M54 52 Q60 26 66 52 Z" fill="#7bbf4a"/>';
+    else g += leaf(52, 30, -28, 22) + leaf(68, 30, 28, 22) + leaf(60, 24, 0, 24);
+  } else if (code < 60) {         // bouquet floral → ballon
+    g += leaf(40, 34, -55, 32) + leaf(80, 34, 55, 32) + leaf(48, 22, -20, 30) + leaf(72, 22, 20, 30);
+    const spread = code >= 56 ? 14 : 6, col = code >= 57 ? bud : (esp === "prunier" ? "#d8e6b8" : "#9bc76a"), r = code >= 59 ? 7 : code >= 57 ? 5.5 : 4.5;
+    const pts = esp === "prunier" ? [[60 - spread, 44], [60 + spread, 44]] : [[60, 40 - spread * 0.4], [60 - spread, 44], [60 + spread, 44], [60 - spread * 0.5, 50], [60 + spread * 0.5, 50]];
+    for (const [x, y] of pts) g += '<path d="M60 62 Q' + x + " " + (y + 10) + " " + x + " " + y + '" stroke="#6c9a3c" stroke-width="1.5" fill="none"/><circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + col + '" stroke="#8a9a6a" stroke-width="0.6"/>';
+  } else if (code < 70) {         // floraison
+    g += leaf(36, 40, -60, 30) + leaf(84, 40, 60, 30);
+    const pts = esp === "prunier" ? [[48, 40], [72, 40], [60, 30]] : [[60, 26], [44, 40], [76, 40], [50, 54], [70, 54]];
+    pts.forEach(([x, y], i) => {
+      const nOpen = code === 61 ? 1 : code === 65 ? pts.length - 1 : pts.length;
+      g += '<path d="M60 62 Q' + x + " " + (y + 10) + " " + x + " " + y + '" stroke="#6c9a3c" stroke-width="1.5" fill="none"/>';
+      if (code >= 69 || (code === 67 && i % 2 === 0)) g += '<circle cx="' + x + '" cy="' + y + '" r="3.5" fill="#9ccf5a"/><circle cx="' + x + '" cy="' + (y - 3.5) + '" r="1.6" fill="#6d5a3a"/>';
+      else if (i < nOpen) g += flower(x, y, 11, true);
+      else g += '<circle cx="' + x + '" cy="' + y + '" r="6.5" fill="' + bud + '" stroke="#c9a1ad" stroke-width="0.8"/>';
+    });
+  } else if (code < 90) {         // fruits : pendants sous un pédoncule, couleur qui monte avec la maturation
+    const r = code <= 71 ? 4 : code <= 72 ? 7 : code <= 73 ? 8 : code <= 74 ? 11 : code <= 75 ? 14 : code <= 77 ? 16 : 18;
+    g += leaf(40, 26, -40, 30) + leaf(76, 18, 35, 30) + leaf(58, 12, -5, 26);
+    const mat = code >= 87 ? 1 : code >= 85 ? 0.6 : code >= 81 ? 0.3 : 0;
+    const base = "#8cbf3f", ripe = esp === "prunier" ? "#5b2d6e" : esp === "poirier" ? "#e0c33c" : "#c8352f";
+    const mix = (a, b, t) => "#" + [1, 3, 5].map(k => Math.round(parseInt(a.substr(k, 2), 16) * (1 - t) + parseInt(b.substr(k, 2), 16) * t).toString(16).padStart(2, "0")).join("");
+    const col = mix(base, ripe, esp === "pommier" ? Math.min(1, mat * 0.9) : mat);
+    const cx = 82, top = 58 + (code === 74 ? 0 : 6), cy = top + r;
+    g += '<path d="M60 52 Q74 48 ' + cx + " " + (top - 1) + '" stroke="#6c5a2a" stroke-width="2.2" fill="none"/>';
+    if (esp === "poirier" && code >= 74) g += '<path d="M' + cx + " " + (top - 2) + " C" + (cx + r * 0.45) + " " + top + " " + (cx + r * 1.05) + " " + (cy + r * 0.3) + " " + cx + " " + (cy + r * 1.05) + " C" + (cx - r * 1.05) + " " + (cy + r * 0.3) + " " + (cx - r * 0.45) + " " + top + " " + cx + " " + (top - 2) + 'Z" fill="' + col + '"/>';
+    else if (esp === "prunier") g += '<ellipse cx="' + cx + '" cy="' + cy + '" rx="' + r * 0.8 + '" ry="' + r + '" fill="' + col + '"/>' + (mat ? '<ellipse cx="' + (cx - r * 0.3) + '" cy="' + (cy - r * 0.35) + '" rx="' + r * 0.25 + '" ry="' + r * 0.4 + '" fill="#fff" opacity=".18"/>' : "");
+    else g += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + (esp === "pommier" ? base : col) + '"/>' + (esp === "pommier" && mat ? '<path d="M' + (cx - r) + " " + cy + " A" + r + " " + r + " 0 0 1 " + (cx + r) + " " + cy + (mat >= 1 ? " A" + r + " " + r + " 0 0 1 " + (cx - r) + " " + cy : " Q" + cx + " " + (cy + r * (mat - 0.3)) + " " + (cx - r) + " " + cy) + 'Z" fill="' + ripe + '" opacity="' + (0.55 + mat * 0.4) + '"/>' : "");
+    if (code === 72 && esp === "prunier") g += '<path d="M' + (cx - r) + " " + (top + 2) + " L" + cx + " " + (top - 6) + " L" + (cx + r) + " " + (top + 2) + '" stroke="#b49a6a" stroke-width="2" fill="none"/>';
+  } else {                        // automne
+    const n = code >= 97 ? 0 : code >= 93 ? 2 : 4, col = code >= 93 ? "#d4a12a" : leafG;
+    const L = [[34, 36, -60], [86, 36, 60], [44, 18, -25], [76, 18, 25]];
+    for (let i = 0; i < n; i++) g += '<ellipse cx="' + L[i][0] + '" cy="' + L[i][1] + '" rx="9" ry="15" fill="' + col + '" transform="rotate(' + L[i][2] + " " + L[i][0] + " " + (L[i][1] + 15) + ')"/>';
+    if (code >= 93) g += '<ellipse cx="88" cy="108" rx="8" ry="4" fill="#c58a2a"/><ellipse cx="30" cy="112" rx="8" ry="4" fill="#b8792a"/>';
+    g += '<path d="M60 62 Q60 50 60 46" stroke="' + brown + '" stroke-width="4"/><path d="M54 48 Q60 36 66 48 Z" fill="#6b4428"/>';
+  }
+  return '<svg viewBox="0 0 120 120" width="' + sz + '" height="' + sz + '" role="img" aria-label="' + esc(vgStageTxt(esp, code)) + '" style="background:#f3f6ee;border-radius:10px;flex:none">' + g + "</svg>";
+}
+function vgLastStade(pid) { return ((S.vg && S.vg.data && S.vg.data.stades) || []).find(x => x.parcelleId === pid); }
+function vgStadeAge(pid) { const l = vgLastStade(pid); return l ? Math.floor((Date.parse(vgNow().slice(0, 10)) - Date.parse(l.date)) / 86400000) : null; }
+VIEWS.vgstade = {
+  html() {
+    let h = topbar("Stades de la semaine", "verger");
+    if (!S.vg || !S.vg.data) { vgLoad().then(() => S.view === "vgstade" && render()).catch(e => toast(e.message, "err")); return h + '<div class="spin"></div>'; }
+    const parcs = (vgCfg().parcelles || []).filter(id => S.parcelles[id]);
+    const f = S.f; if (!f.sel) { f.sel = {}; for (const id of parcs) { const l = vgLastStade(id); if (l) f.sel[id] = l.bbch; } f.date = f.date || vgNow().slice(0, 10); }
+    h += "<h1>Stades BBCH</h1><p class=\"muted\">Touchez le stade observé pour chaque parcelle (le stade dominant de la parcelle). Le dernier stade saisi est présélectionné.</p>";
+    h += '<label class="f">Date d\'observation</label><input class="in" type="date" id="vs_date" value="' + esc(f.date) + '">';
+    if (!parcs.length) return h + '<div class="note warn">Choisissez d\'abord les parcelles de votre verger dans les réglages.</div>';
+    for (const id of parcs) {
+      const p = S.parcelles[id], esp = vgEsp(p), cur = f.sel[id], l = vgLastStade(id);
+      const sc = vgScale(esp), ci = Math.max(0, sc.findIndex(x => x[0] === cur));
+      h += '<div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><b>' + esc(p.nom) + '</b><small class="muted">' + esc(esp) + (l ? " · dernier : BBCH " + l.bbch + " le " + fmtDate(l.date) : "") + "</small></div>";
+      h += '<div style="display:flex;gap:8px;overflow-x:auto;padding:8px 2px 4px;scroll-snap-type:x mandatory" data-vsrow="' + esc(id) + '" data-ci="' + ci + '">' + sc.map(x =>
+        '<button class="btn" style="flex:none;width:104px;flex-direction:column;gap:4px;padding:6px;scroll-snap-align:start;white-space:normal;line-height:1.15;font-size:12px;' + (x[0] === cur ? "outline:3px solid var(--acc);background:#eaf3e2" : "") + '" data-a="vsPick" data-id="' + esc(id) + '" data-b="' + x[0] + '">' +
+        vgPicto(esp, x[0], 72) + "<b>" + String(x[0]).padStart(2, "0") + (x[1] ? " · " + x[1] : "") + "</b><span>" + esc(x[2]) + "</span></button>").join("") + "</div>";
+      if (cur != null) { const st = vgStage(esp, cur); h += '<p style="margin:4px 2px 0;font-size:14px"><b>' + esc(vgStageTxt(esp, cur)) + "</b>" + (st[3] ? " — " + esc(st[3]) : "") + "</p>"; }
+      h += "</div>";
+    }
+    h += '<div style="margin-top:12px"><button class="btn pri full" data-a="vsSave">Enregistrer les stades</button></div>';
+    h += '<p class="muted" style="font-size:13px;margin-top:10px">Pictogrammes simplifiés dessinés pour l\'appli. Planches de référence : <a href="' + BBCH_REF + '" target="_blank" rel="noopener">monographie BBCH en français (JKI, licence CC BY 4.0)</a>. Les lettres A, B, C… (Fleckinger) sont des équivalences approximatives.</p>';
+    return h;
+  },
+  after() { document.querySelectorAll("[data-vsrow]").forEach(r => { const b = r.children[+r.dataset.ci]; if (b) r.scrollLeft = Math.max(0, b.offsetLeft - r.offsetLeft - 40); }); }
+};
+async function vsSave() {
+  const f = S.f, date = $("#vs_date").value;
+  if (!date) return toast("Indiquez la date.", "err");
+  const items = Object.entries(f.sel || {}).filter(([id, b]) => b != null && S.parcelles[id]).map(([id, b]) => ({ parcelle_id: id, date, bbch: +b, note: "" }));
+  if (!items.length) return toast("Choisissez au moins un stade.", "err");
+  const r = await act("verger_stades_save", { p_items: items }, items.length + " stade(s) enregistré(s)");
+  if (r) { await vgLoad(true).catch(() => {}); go("verger"); }
+}
+function vgStadesHtml() {
+  const parcs = (vgCfg().parcelles || []).filter(id => S.parcelles[id]);
+  if (!parcs.length) return "";
+  const late = parcs.filter(id => { const a = vgStadeAge(id); return a == null || a > 7; });
+  let h = '<h2>Stades</h2>';
+  if (late.length) h += '<div class="note warn" style="font-size:15px">📅 ' + (late.length === parcs.length ? "Stades à saisir" : late.length + " parcelle(s) sans stade depuis plus de 7 jours") + " : faites le point de la semaine.</div>";
+  h += parcs.map(id => { const p = S.parcelles[id], esp = vgEsp(p), l = vgLastStade(id), a = vgStadeAge(id);
+    return '<div class="card" style="display:flex;gap:10px;align-items:center;padding:10px">' + (l ? vgPicto(esp, l.bbch, 56) : '<div style="width:56px;height:56px;border-radius:10px;background:#eee;display:flex;align-items:center;justify-content:center">?</div>') +
+      '<div style="flex:1"><b>' + esc(p.nom) + "</b><br>" + (l ? esc(vgStageTxt(esp, l.bbch)) + '<br><small class="muted">observé le ' + fmtDate(l.date) + (a > 7 ? ' · <b style="color:#d98a00">il y a ' + a + " j</b>" : "") + "</small>" : '<small class="muted">aucun stade saisi</small>') + "</div></div>"; }).join("");
+  h += '<button class="btn pri full" data-a="go" data-v="vgstade">📅 Saisir les stades de la semaine</button>';
+  return h;
+}
+async function vgSaveCfg() {
+  const c = S.f.cfg, lat = parseN($("#vg_lat").value), lon = parseN($("#vg_lon").value);
+  const parcelles = [...document.querySelectorAll("[data-vgp]")].filter(e => e.checked).map(e => e.dataset.vgp);
+  const cfg = { lieu: $("#vg_lieu").value.trim(), lat, lon, parcelles, rt: $("#vg_rt").checked, finPrimaires: $("#vg_fin").value || "" };
+  const r = await act("verger_cfg_save", { p_cfg: cfg }, "Réglages enregistrés");
+  if (r) { await vgLoad(true).catch(() => {}); go("verger"); }
+}
+async function vgSaveParam() {
+  const x = S.f.x, per = $("#vp_per").value.trim() === "" ? null : parseInt($("#vp_per").value, 10), les = $("#vp_les").value.trim() === "" ? null : parseN($("#vp_les").value);
+  if (per != null && !(per >= 1 && per <= 120)) return toast("Persistance : un nombre de jours entre 1 et 120.", "err");
+  if (les != null && !(les > 0 && les <= 500)) return toast("Lessivage : entre 1 et 500 mm.", "err");
+  const r = await act("verger_param_save", { p_produit_id: S.f.pid, p_persistance: per, p_lessivage: les, p_cibles: x.cibles, p_note: $("#vp_note").value }, "Paramètres enregistrés");
+  if (r) { await vgLoad(true).catch(() => {}); go("vgprods"); }
+}
+
 const A = {
   go: d => { const [v, pid] = String(d.v).split(":"); const o = (pid || d.pid) ? { pid: pid || d.pid } : {}; if (d.then) o.then = d.then; go(v, o); },
   retry: () => boot(),
@@ -2795,6 +3156,12 @@ const A = {
   oPulve: d => { const o = trtOrder(); o.pulve = d.id; const pv = S.pulves[d.id], vs = pvVols(pv);
     if (pv && (!String(o.vha).trim() || (vs.length && !vs.includes(parseN(o.vha))))) o.vha = pv.volumeHa ? String(pv.volumeHa) : (vs.length === 1 ? String(vs[0]) : ""); render(); },
   delPulv: () => delPulv(),
+  vgSaveCfg: () => vgSaveCfg(),
+  vsPick: d => { S.f.date = $("#vs_date").value || S.f.date; S.f.sel[d.id] = +d.b; const row = document.querySelector('[data-vsrow="' + d.id + '"]'); const sl = row ? row.scrollLeft : 0; render(); const r2 = document.querySelector('[data-vsrow="' + d.id + '"]'); if (r2) r2.scrollLeft = sl; },
+  vsSave: () => vsSave(),
+  vgSaveParam: () => vgSaveParam(),
+  vgCible: d => { const x = S.f.x; x.persistance = $("#vp_per").value; x.lessivage = $("#vp_les").value; x.note = $("#vp_note").value; const i = x.cibles.indexOf(d.c); if (i >= 0) x.cibles.splice(i, 1); else x.cibles.push(d.c); render(); },
+  vgRefresh: async () => { if (S.vg) S.vg.meteoAt = 0; try { await vgLoad(true); } catch (e) { toast(e.message, "err"); } render(); },
   oVha: d => { trtOrder().vha = String(d.v); render(); },
   oAddProd: () => oAddProd(),
   oDelProd: d => { trtOrder().prods.splice(+d.i, 1); render(); },
