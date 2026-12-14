@@ -248,7 +248,11 @@ const ctw = (p, n) => { const c = CTN[(p && p.contenant)] || CTN.bidon; return (
 const ctP = p => (CTN[(p && p.contenant)] || CTN.bidon)[1];
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
 const fem = p => p && p.contenant === "boite";  // « une boîte entamée / pleine »
-const bidonsTxt = (p, q) => (p && +p.contenance > 0) ? "≈ " + fmtN(q / p.contenance) + " " + ctw(p, q / p.contenance) + " de " + fmtN(p.contenance) + " " + U(p) : "";
+/* Contenances disponibles d'un produit (ex. 1 L et 5 L sous le même code-barre). */
+const pFormats = p => { const f = new Set(((p && p.formats) || []).map(Number).filter(x => x > 0)); if (p && +p.contenance > 0) f.add(+p.contenance); return [...f].sort((a, b) => a - b); };
+const multiF = p => pFormats(p).length > 1;
+const fmtsTxt = p => pFormats(p).map(fmtN).join(" ou ") + " " + U(p);
+const bidonsTxt = (p, q) => multiF(p) ? "(" + ctP(p) + " de " + fmtsTxt(p) + ")" : (p && +p.contenance > 0) ? "≈ " + fmtN(q / p.contenance) + " " + ctw(p, q / p.contenance) + " de " + fmtN(p.contenance) + " " + U(p) : "";
 const activeProducts = () => Object.entries(S.produits).filter(([, p]) => p && p.actif !== false).sort((a, b) => norm(a[1].nom).localeCompare(norm(b[1].nom)));
 const byEan = code => { code = String(code).trim(); const e = Object.entries(S.produits).find(([, p]) => p && p.actif !== false && (p.eans || []).includes(code)); return e ? e[0] : null; };
 const openAlerts = () => Object.entries(S.alertes).filter(([, a]) => a && !a.resolu).sort((a, b) => String(b[1].createdAt).localeCompare(String(a[1].createdAt)));
@@ -724,6 +728,8 @@ VIEWS.qty = {
       if ((r.k === "soon" || r.k === "warn" || r.k === "ending" || r.k === "retire") && f.mode === "entree") h += '<div class="note warn">Attention : ce produit est en fin d\'autorisation' + (r.date ? " (utilisation jusqu'au " + fmtDate(r.date) + ")" : "") + ".</div>"; }
     if (f.mode === "assoc") { const a = S.alertes[f.alertId] || {}; h += '<div class="note info">Signalé par <b>' + esc(a.prenom) + "</b> le " + fmtDate(a.date) + " : « " + esc(a.nomSaisi) + " », " + fmtN(a.quantite) + " " + esc(a.saisie === "bidons" ? (a.unite || "bidon") + "(s)" : a.unite) + (a.note ? "<br>Note : " + esc(a.note) : "") + "</div>"; }
     h += '<label class="f">Je compte en</label><div class="seg"><button data-a="unit" data-u="bidons" class="' + (f.unit === "bidons" ? "on" : "") + '">' + cap(ctP(p)) + '</button><button data-a="unit" data-u="vol" class="' + (f.unit === "vol" ? "on" : "") + '">' + (u === "kg" ? "Kilos" : "Litres") + "</button></div>";
+    if (f.unit === "bidons" && multiF(p)) { if (!f.fmt) f.fmt = +p.contenance || pFormats(p)[0];
+      h += '<label class="f">Format</label><div class="seg">' + pFormats(p).map(c => '<button data-a="qFmt" data-c="' + c + '" class="' + (+f.fmt === c ? "on" : "") + '">' + cap(ctw(p)) + " de " + fmtN(c) + " " + esc(u) + "</button>").join("") + "</div>"; }
     if (f.unit === "bidons" && !(+p.contenance > 0)) h += '<label class="f">Contenance ' + (fem(p) ? "d\'une " : "d\'un ") + ctw(p) + ' (' + esc(u) + ')</label><input class="in" id="cont" inputmode="decimal" placeholder="ex. 5" value="' + esc(f.cont || "") + '">';
     h += '<label class="f">' + (f.mode === "entree" ? "Quantité livrée" : "Quantité utilisée") + '</label><div class="stepper"><button data-a="step" data-d="-1">−</button><input id="n" inputmode="decimal" value="' + esc(f.n) + '" placeholder="0"><button data-a="step" data-d="1">+</button></div>';
     h += '<div class="calc" id="calc"></div><div id="warn"></div>';
@@ -745,7 +751,7 @@ VIEWS.qty = {
 function qtyCalc() {
   const f = S.f, p = S.produits[f.pid]; if (!p) return null;
   const n = parseN(f.n);
-  const cont = +p.contenance > 0 ? +p.contenance : parseN(f.cont);
+  const cont = multiF(p) && +f.fmt > 0 ? +f.fmt : +p.contenance > 0 ? +p.contenance : parseN(f.cont);
   if (!(n > 0)) return { ok: false, msg: "" };
   if (f.unit === "bidons") {
     if (!(cont > 0)) return { ok: false, msg: "Indiquez la contenance " + (fem(p) ? "d'une " : "d'un ") + ctw(p) + "." };
@@ -757,7 +763,7 @@ function updQty() {
   const f = S.f, p = S.produits[f.pid], el = $("#calc"); if (!el || !p) return;
   const st = stocks()[f.pid] || 0; const cs = $("#curst"); if (cs) cs.textContent = fmtN(st) + " " + U(p);
   const r = qtyCalc();
-  el.innerHTML = r && r.ok ? (f.unit === "bidons" ? "= <b>" + fmtN(r.q) + " " + esc(U(p)) + "</b>" : (r.cont > 0 ? "≈ " + fmtN(r.q / r.cont) + " " + ctw(p, r.q / r.cont) : "")) : esc(r ? r.msg : "");
+  el.innerHTML = r && r.ok ? (f.unit === "bidons" ? "= <b>" + fmtN(r.q) + " " + esc(U(p)) + "</b>" : (r.cont > 0 && !multiF(p) ? "≈ " + fmtN(r.q / r.cont) + " " + ctw(p, r.q / r.cont) : "")) : esc(r ? r.msg : "");
   let w = "";
   if (r && r.ok && f.mode !== "entree" && r.q > st + 1e-9) w = '<div class="note warn">Attention : c\'est plus que le stock enregistré (' + fmtN(st) + " " + esc(U(p)) + "). Vous pouvez valider, les décideurs seront prévenus.</div>";
   $("#warn").innerHTML = w;
@@ -777,7 +783,7 @@ async function saveQty() {
     p_alerte_id: f.mode === "assoc" ? f.alertId : null
   });
   if (!res) { if ($("#ok")) updQty(); return; }
-  const what = (r.nb ? fmtN(r.nb) + " " + ctw(p, r.nb) + " — " : "") + fmtN(r.q) + " " + U(p) + " de " + p.nom;
+  const what = (r.nb ? fmtN(r.nb) + " " + ctw(p, r.nb) + (multiF(p) ? " de " + fmtN(r.cont) + " " + U(p) : "") + " — " : "") + fmtN(r.q) + " " + U(p) + " de " + p.nom;
   if (f.mode === "assoc") { toast("Régularisé : " + what); go("alertes"); }
   else go("done", { mode: f.mode, txt: (type === "entree" ? "Entrée enregistrée" : "Sortie enregistrée"), what });
 }
@@ -823,7 +829,7 @@ function productForm(p) {
     '<label class="f">Unité</label><div class="seg" id="p_un"><button data-a="punit" data-u="L" class="' + (u === "L" ? "on" : "") + '">Litres</button><button data-a="punit" data-u="kg" class="' + (u === "kg" ? "on" : "") + '">Kilos</button><button data-a="punit" data-u="diffuseurs" class="' + (u === "diffuseurs" ? "on" : "") + '">Diffuseurs</button></div>' +
     '<p class="muted" style="font-size:13px;margin:4px 2px 0">« Diffuseurs » : confusion sexuelle, compté à l\'unité (contenant : paquet).</p>' +
     '<label class="f">Contenant</label><div class="seg" id="p_ct">' + [["bidon", "Bidon"], ["sac", "Sac"], ["boite", "Boîte"], ["paquet", "Paquet"]].map(([k, l]) => '<button data-a="punit" data-u="' + k + '" class="' + ((p.contenant || "bidon") === k ? "on" : "") + '">' + l + "</button>").join("") + "</div>" +
-    '<label class="f">Contenance d\'un contenant <small>(en L, kg ou nombre de diffuseurs par paquet)</small></label><input class="in" id="p_cont" inputmode="decimal" value="' + esc(p.contenance ?? "") + '" placeholder="ex. 5">' +
+    '<label class="f">Contenance d\'un contenant <small>(en L, kg ou nombre de diffuseurs par paquet). Plusieurs formats sous le même code-barre ? Séparez-les par « ; », ex. 1 ; 5</small></label><input class="in" id="p_cont" inputmode="decimal" value="' + esc(pFormats(p).length ? [+p.contenance > 0 ? +p.contenance : null, ...pFormats(p).filter(x => x !== +p.contenance)].filter(Boolean).map(x => String(x).replace(".", ",")).join(" ; ") : "") + '" placeholder="ex. 5   ou   1 ; 5">' +
     '<label class="f">Code(s)-barre <small>(séparés par des virgules)</small></label><div class="row" style="gap:8px"><input class="in" id="p_ean" inputmode="numeric" value="' + esc((p.eans || []).join(", ")) + '"><button class="btn" style="flex:none;min-height:52px;font-size:22px" data-a="scanEan">📷</button></div>' +
     '<label class="f">N° AMM <small>(pour les alertes de fin d\'utilisation)</small></label><div class="row" style="gap:8px"><input class="in" id="p_amm" inputmode="numeric" value="' + esc(p.amm || "") + '"><button class="btn" style="flex:none;min-height:52px" data-a="ephySearch">🔍 E-Phy</button></div>' +
     '<div id="p_ephy" class="muted" style="font-size:14px;margin-top:6px">' + ephyLine(p.ephy, p.amm) + "</div>" +
@@ -870,8 +876,10 @@ async function ephySearch() {
 }
 function readProductForm() {
   const on = $("#p_un .on");
-  const cont = parseN($("#p_cont").value), seuil = parseN($("#p_seuil").value);
+  const fl = $("#p_cont").value.split(/[;\/]+|\s+et\s+|\s+ou\s+/).map(x => parseN(x.trim())).filter(x => x > 0);
+  const cont = fl.length ? fl[0] : NaN, seuil = parseN($("#p_seuil").value);
   return {
+    p_formats: fl,
     p_nom: $("#p_nom").value.trim(), p_unite: on ? on.dataset.u : "L", p_contenant: ($("#p_ct .on") || { dataset: { u: "bidon" } }).dataset.u,
     p_contenance: cont > 0 ? cont : null, p_seuil: seuil > 0 ? seuil : null,
     p_eans: [...new Set($("#p_ean").value.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean))],
@@ -1183,10 +1191,17 @@ function invPersist() { if (!S.f.only && S.inv) store.set(S.invKey, S.inv); }
 const myReq = id => { const d = S.demandes && S.demandes[id]; return d && d.statut === "ouverte" && S.me && d.userId === S.me.id ? d : null; };
 const blind = () => !isDec();   // les opérateurs comptent sans voir le stock théorique
 function invItem(pid) {
-  const items = invState(), p = S.produits[pid];
-  if (!items[pid]) items[pid] = { mode: +p.contenance > 0 ? "bidons" : "direct", full: 0, open: [], direct: "", done: false };
-  return items[pid];
+  const items = invState(), p = S.produits[pid], main = +p.contenance > 0 ? +p.contenance : (pFormats(p)[0] || 0);
+  if (!items[pid]) items[pid] = { mode: main > 0 ? "bidons" : "direct", fulls: {}, open: [], direct: "", done: false };
+  const it = items[pid];
+  // ancien format de brouillon : full = nombre de pleins, open = liste de %
+  if (!it.fulls) { it.fulls = {}; if (it.full && main) it.fulls[main] = it.full; }
+  delete it.full;
+  it.open = (it.open || []).map(x => typeof x === "number" ? { c: main, p: x } : x);
+  return it;
 }
+const itFull = (it, c) => +((it.fulls || {})[c] || 0);
+const itFullTot = it => Object.values(it.fulls || {}).reduce((a, x) => a + (+x || 0), 0);
 function invCalc(pid) {
   const p = S.produits[pid], it = invState()[pid];
   if (!p || !it || !it.done) return null;
@@ -1196,32 +1211,32 @@ function invCalc(pid) {
     if (!(v >= 0)) return null;
     return { q: v, detail: fmtN(v) + " " + u + " comptés (saisie directe)" };
   }
-  const c = +p.contenance;
-  if (!(c > 0)) return null;
-  const q = Math.round(((it.full || 0) * c + (it.open || []).reduce((s, x) => s + x, 0) / 100 * c) * 1000) / 1000;
-  const parts = [];
-  const e = fem(p) ? "e" : "";
-  if (it.full) parts.push(it.full + " " + ctw(p, it.full) + " plein" + e + (it.full > 1 ? "s" : ""));
-  if (it.open.length) parts.push(it.open.length + " entamé" + e + (it.open.length > 1 ? "s" : "") + " (" + it.open.map(x => x + " %").join(", ") + ")");
-  const detail = (parts.length ? parts.join(" + ") : "aucun" + e + " " + ctw(p)) + " de " + fmtN(c) + " " + u + " ≈ " + fmtN(q) + " " + u;
+  const fs = pFormats(p);
+  if (!fs.length) return null;
+  invItem(pid);
+  const q = Math.round((fs.reduce((a, c) => a + itFull(it, c) * c, 0) + it.open.reduce((a, x) => a + x.p / 100 * x.c, 0)) * 1000) / 1000;
+  const parts = [], e = fem(p) ? "e" : "", m = fs.length > 1;
+  for (const c of fs) { const n = itFull(it, c); if (n) parts.push(n + " " + ctw(p, n) + " plein" + e + (n > 1 ? "s" : "") + (m ? " de " + fmtN(c) + " " + u : "")); }
+  if (it.open.length) parts.push(it.open.length + " entamé" + e + (it.open.length > 1 ? "s" : "") + " (" + it.open.map(x => (m ? fmtN(x.c) + " " + u + " à " : "") + x.p + " %").join(", ") + ")");
+  const detail = (parts.length ? parts.join(" + ") : "aucun" + e + " " + ctw(p)) + (m ? "" : " de " + fmtN(fs[0]) + " " + u) + " ≈ " + fmtN(q) + " " + u;
   return { q, detail };
 }
 function invCard(pid) {
   const p = S.produits[pid]; if (!p) return "";
-  const it = invItem(pid), st = +p.stock || 0, u = U(p), c = +p.contenance, r = invCalc(pid);
+  const it = invItem(pid), st = +p.stock || 0, u = U(p), fs = pFormats(p), c = fs.length ? (+p.contenance || fs[0]) : 0, r = invCalc(pid), m = fs.length > 1;
   let h = '<div class="card" id="inv_' + esc(pid) + '" style="' + (it.done ? "border-left:5px solid var(--acc)" : "") + '">';
   h += '<div class="row" style="align-items:flex-start"><div><div style="font-weight:700;font-size:18px">' + esc(p.nom) + "</div>" +
-    '<div class="muted" style="font-size:14px">' + (blind() ? "" : "Stock théorique : <b>" + fmtN(st) + " " + esc(u) + "</b> · ") + (c > 0 ? ctw(p) + " de " + fmtN(c) + " " + esc(u) : "") +
+    '<div class="muted" style="font-size:14px">' + (blind() ? "" : "Stock théorique : <b>" + fmtN(st) + " " + esc(u) + "</b> · ") + (c > 0 ? ctw(p) + " de " + esc(fmtsTxt(p)) : "") +
     (p.invLe ? "<br>Dernier inventaire : " + fmtDate(p.invLe) : "") + "</div></div>" +
     (it.done ? '<button class="btn sm ghost" style="flex:none" data-a="invUndo" data-id="' + esc(pid) + '">Annuler</button>' : "") + "</div>";
   if (c > 0) h += '<div class="seg" style="margin-top:10px"><button data-a="invMode" data-id="' + esc(pid) + '" data-m="bidons" class="' + (it.mode === "bidons" ? "on" : "") + '">' + cap(ctP(p)) + '</button><button data-a="invMode" data-id="' + esc(pid) + '" data-m="direct" class="' + (it.mode === "direct" ? "on" : "") + '">' + (u === "kg" ? "Kilos" : "Litres") + "</button></div>";
   if (it.mode === "bidons" && c > 0) {
-    h += '<div class="row" style="margin-top:12px;align-items:center"><b>' + cap(ctP(p)) + (fem(p) ? " pleines" : " pleins") + '</b><div class="stepper" style="flex:none;gap:6px">' +
-      '<button style="width:52px;min-height:52px;font-size:26px" data-a="invFull" data-id="' + esc(pid) + '" data-d="-1">−</button>' +
-      '<input style="width:70px;min-height:52px;font-size:24px" readonly value="' + (it.full || 0) + '">' +
-      '<button style="width:52px;min-height:52px;font-size:26px" data-a="invFull" data-id="' + esc(pid) + '" data-d="1">+</button></div></div>';
+    for (const fc of fs) h += '<div class="row" style="margin-top:12px;align-items:center"><b>' + cap(ctP(p)) + (fem(p) ? " pleines" : " pleins") + (m ? " de " + fmtN(fc) + " " + esc(u) : "") + '</b><div class="stepper" style="flex:none;gap:6px">' +
+      '<button style="width:52px;min-height:52px;font-size:26px" data-a="invFull" data-id="' + esc(pid) + '" data-c="' + fc + '" data-d="-1">−</button>' +
+      '<input style="width:70px;min-height:52px;font-size:24px" readonly value="' + itFull(it, fc) + '">' +
+      '<button style="width:52px;min-height:52px;font-size:26px" data-a="invFull" data-id="' + esc(pid) + '" data-c="' + fc + '" data-d="1">+</button></div></div>';
     h += '<div style="margin-top:12px"><b>' + cap(ctP(p)) + (fem(p) ? " entamées" : " entamés") + '</b> <small class="muted">(niveau estimé à l\'œil)</small></div><div class="chips" style="margin:8px 0">' +
-      it.open.map((x, i) => '<button class="chip" data-a="invDelOpen" data-id="' + esc(pid) + '" data-i="' + i + '">' + x + " % ≈ " + fmtN(x / 100 * c) + " " + esc(u) + " ✕</button>").join("") +
+      it.open.map((x, i) => '<button class="chip" data-a="invDelOpen" data-id="' + esc(pid) + '" data-i="' + i + '">' + (m ? fmtN(x.c) + " " + esc(u) + " · " : "") + x.p + " % ≈ " + fmtN(x.p / 100 * x.c) + " " + esc(u) + " ✕</button>").join("") +
       '<button class="chip on" data-a="invAddOpen" data-id="' + esc(pid) + '">+ ' + cap(ctw(p)) + (fem(p) ? " entamée" : " entamé") + '</button></div>';
   } else {
     if (!(c > 0)) h += '<p class="muted" style="font-size:13px;margin:8px 0 0">Contenance du contenant inconnue : saisissez la quantité totale' + (blind() ? "." : " (ou renseignez la contenance dans la fiche produit).") + "</p>";
@@ -1280,7 +1295,7 @@ VIEWS.inv = {
       const total = activeProducts().length, done = invCounted().length;
       h += "<h1>Inventaire</h1>";
       const cpl = invComplet();
-      h += '<div class="seg" style="margin-bottom:8px"><button data-a="invMode" data-k="partiel" class="' + (cpl ? "" : "on") + '">🔄 Recomptage partiel</button><button data-a="invMode" data-k="complet" class="' + (cpl ? "on" : "") + '">📋 Inventaire complet</button></div>';
+      h += '<div class="seg" style="margin-bottom:8px"><button data-a="invKind" data-k="partiel" class="' + (cpl ? "" : "on") + '">🔄 Recomptage partiel</button><button data-a="invKind" data-k="complet" class="' + (cpl ? "on" : "") + '">📋 Inventaire complet</button></div>';
       h += cpl
         ? '<div class="note warn" style="font-size:15px"><b>Inventaire complet</b> : tout le stock est recompté. À la validation, les produits <b>non comptés sont remis à zéro</b> (considérés absents). À faire en une fois, ou sur plusieurs jours sur cet appareil avant de valider.</div>'
         : '<div class="note info" style="font-size:15px"><b>Recomptage partiel</b> : seuls les produits que vous comptez sont corrigés, les autres ne bougent pas. Vous pouvez valider 30 % aujourd\'hui et le reste demain, en plusieurs fois.</div>';
@@ -1333,7 +1348,8 @@ function invGotCode(code) {
   if (S.f.q || S.f.flt === "todo") { S.f.q = ""; S.f.flt = "all"; const q = $("#inv_q"); if (q) q.value = ""; document.querySelectorAll("[data-a=invFlt]").forEach(b => b.classList.toggle("on", b.dataset.k === "all")); invList(); }
   const it = invItem(pid);
   if (S.f.plus) {
-    if (it.mode === "bidons" && +p.contenance > 0) { it.full = (it.full || 0) + 1; it.done = true; invRefresh(pid); toast(p.nom + " : " + it.full + " " + ctw(p, it.full) + (fem(p) ? " pleine" : " plein") + (it.full > 1 ? "s" : "")); }
+    if (multiF(p)) { toast(p.nom + " existe en plusieurs formats : indiquez lequel.", "", 3000); invCountBox(pid); }
+    else if (it.mode === "bidons" && +p.contenance > 0) { const c = +p.contenance; it.fulls[c] = itFull(it, c) + 1; it.done = true; invRefresh(pid); const n = it.fulls[c]; toast(p.nom + " : " + n + " " + ctw(p, n) + (fem(p) ? " pleine" : " plein") + (n > 1 ? "s" : "")); }
     else toast(p.nom + " : saisissez la quantité (contenance inconnue).", "err", 4000);
   } else { invCountBox(pid); }
   const card = document.getElementById("inv_" + pid);
@@ -1342,22 +1358,25 @@ function invGotCode(code) {
     card.style.outline = "3px solid var(--acc)"; setTimeout(() => { const c = document.getElementById("inv_" + pid); if (c) c.style.outline = ""; }, 1800);
   }
 }
-/* Fenêtre de comptage après un scan : pleins + entamés (avec niveau) en une seule fois. */
+/* Fenêtre de comptage après un scan : pleins (par format) + entamés (avec format et niveau) en une seule fois. */
 function invCountBox(pid) {
-  const p = S.produits[pid], it = invItem(pid), c = +p.contenance, u = U(p), e = fem(p) ? "e" : "";
-  const st = { full: it.mode === "bidons" ? (it.full || 0) : 0, open: it.mode === "bidons" ? [...(it.open || [])] : [], direct: it.mode === "direct" ? it.direct : "" };
+  const p = S.produits[pid], it = invItem(pid), fs = pFormats(p), u = U(p), e = fem(p) ? "e" : "", multi = fs.length > 1;
+  const st = { fulls: it.mode === "bidons" ? { ...it.fulls } : {}, open: it.mode === "bidons" ? it.open.map(x => ({ ...x })) : [], direct: it.mode === "direct" ? it.direct : "",
+    fmt: +p.contenance > 0 ? +p.contenance : fs[0] };
   const m = $("#modal");
+  const readInputs = () => document.querySelectorAll("[data-icf]").forEach(el => { st.fulls[el.dataset.icf] = Math.max(0, parseInt(el.value, 10) || 0); });
   const draw = () => {
     let h = '<div class="bk"><div class="bx"><h3>' + esc(p.nom) + "</h3>";
-    if (c > 0) {
-      const q = Math.round((st.full * c + st.open.reduce((a, x) => a + x, 0) / 100 * c) * 1000) / 1000;
-      h += '<p class="muted" style="margin-top:-4px">' + cap(ctP(p)) + " de " + fmtN(c) + " " + esc(u) + "</p>";
-      h += '<label class="f">' + cap(ctP(p)) + " plein" + e + "s</label>" +
-        '<div class="row" style="gap:8px;align-items:center"><button class="btn" style="flex:none;min-width:58px;font-size:24px" data-k="fm">−</button>' +
-        '<input class="in" id="ic_full" inputmode="numeric" style="text-align:center;font-size:24px;font-weight:700" value="' + st.full + '">' +
-        '<button class="btn" style="flex:none;min-width:58px;font-size:24px" data-k="fp">+</button></div>';
-      h += '<label class="f">' + cap(ctP(p)) + " entamé" + e + "s <small>(touchez le niveau de chacun" + (fem(p) ? "e" : "") + ")</small></label>";
-      h += '<div style="display:flex;flex-wrap:wrap;gap:6px;min-height:8px">' + st.open.map((x, i) => '<button class="btn sm" data-k="rm" data-i="' + i + '">' + x + " % ✕</button>").join("") + "</div>";
+    if (fs.length) {
+      const q = Math.round((fs.reduce((a, c) => a + (+st.fulls[c] || 0) * c, 0) + st.open.reduce((a, x) => a + x.p / 100 * x.c, 0)) * 1000) / 1000;
+      h += '<p class="muted" style="margin-top:-4px">' + cap(ctP(p)) + " de " + esc(fmtsTxt(p)) + "</p>";
+      for (const c of fs) h += '<label class="f">' + cap(ctP(p)) + " plein" + e + "s" + (multi ? " de <b>" + fmtN(c) + " " + esc(u) + "</b>" : "") + "</label>" +
+        '<div class="row" style="gap:8px;align-items:center"><button class="btn" style="flex:none;min-width:58px;font-size:24px" data-k="fm" data-c="' + c + '">−</button>' +
+        '<input class="in" data-icf="' + c + '" inputmode="numeric" style="text-align:center;font-size:24px;font-weight:700" value="' + (+st.fulls[c] || 0) + '">' +
+        '<button class="btn" style="flex:none;min-width:58px;font-size:24px" data-k="fp" data-c="' + c + '">+</button></div>';
+      h += '<label class="f">' + cap(ctP(p)) + " entamé" + e + "s <small>(" + (multi ? "choisissez le format, puis " : "") + "touchez le niveau de chacun" + (fem(p) ? "e" : "") + ")</small></label>";
+      h += '<div style="display:flex;flex-wrap:wrap;gap:6px;min-height:8px">' + st.open.map((x, i) => '<button class="btn sm" data-k="rm" data-i="' + i + '">' + (multi ? fmtN(x.c) + " " + esc(u) + " · " : "") + x.p + " % ✕</button>").join("") + "</div>";
+      if (multi) h += '<div class="seg" style="margin-top:8px">' + fs.map(c => '<button data-k="fmt" data-c="' + c + '" class="' + (st.fmt === c ? "on" : "") + '">' + fmtN(c) + " " + esc(u) + "</button>").join("") + "</div>";
       h += '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px">' + PCTS.map(x => '<button class="btn sm" style="min-height:44px;white-space:nowrap" data-k="op" data-v="' + x + '">' + x + " %</button>").join("") + "</div>";
       h += '<div class="note info" style="margin-top:12px;font-size:16px">Total ≈ <b>' + fmtN(q) + " " + esc(u) + "</b></div>";
     } else {
@@ -1365,21 +1384,21 @@ function invCountBox(pid) {
     }
     h += '<div class="acts"><button class="btn" data-k="cancel">Annuler</button><button class="btn pri" data-k="ok">Valider</button></div></div></div>';
     m.innerHTML = h;
-    const f = $("#ic_full"); if (f) f.addEventListener("input", () => { st.full = Math.max(0, parseInt(f.value, 10) || 0); });
   };
   draw();
   m.onclick = ev => {
     const bk = ev.target.classList && ev.target.classList.contains("bk");
     const b = ev.target.closest("[data-k]"); if (!b && !bk) return;
     const k = bk ? "cancel" : b.dataset.k;
-    const f = $("#ic_full"); if (f) st.full = Math.max(0, parseInt(f.value, 10) || 0);
-    if (k === "fm") st.full = Math.max(0, st.full - 1);
-    else if (k === "fp") st.full++;
-    else if (k === "op") st.open.push(+b.dataset.v);
+    readInputs();
+    if (k === "fm") st.fulls[b.dataset.c] = Math.max(0, (+st.fulls[b.dataset.c] || 0) - 1);
+    else if (k === "fp") st.fulls[b.dataset.c] = (+st.fulls[b.dataset.c] || 0) + 1;
+    else if (k === "fmt") st.fmt = +b.dataset.c;
+    else if (k === "op") st.open.push({ c: st.fmt, p: +b.dataset.v });
     else if (k === "rm") st.open.splice(+b.dataset.i, 1);
     else if (k === "cancel") { m.onclick = null; m.innerHTML = ""; return; }
     else if (k === "ok") {
-      if (c > 0) { it.mode = "bidons"; it.full = st.full; it.open = st.open; }
+      if (fs.length) { it.mode = "bidons"; it.fulls = st.fulls; it.open = st.open; }
       else { const v = parseN(($("#ic_dir") || {}).value); if (!(v >= 0)) return toast("Indiquez la quantité.", "err"); it.mode = "direct"; it.direct = String(v).replace(".", ","); }
       it.done = true; m.onclick = null; m.innerHTML = ""; invRefresh(pid);
       const r = invCalc(pid); toast(p.nom + " : " + (r ? fmtN(r.q) + " " + u : "compté"));
@@ -1388,14 +1407,20 @@ function invCountBox(pid) {
     draw();
   };
 }
+async function invPickFmt(p) {
+  const fs = pFormats(p); if (fs.length <= 1) return fs[0];
+  const r = await modal("<h3>Quel format ?</h3><p class=\"muted\">" + esc(p.nom) + '</p><div class="grid2">' + fs.map(c => '<button class="big" data-m="' + c + '">' + cap(ctw(p)) + " de " + fmtN(c) + " " + esc(U(p)) + "</button>").join("") + '</div><div class="acts"><button class="btn" data-m="cancel">Annuler</button></div>');
+  return r ? +r.v : null;
+}
 async function invPickPct(pid) {
-  const p = S.produits[pid], c = +p.contenance, u = U(p);
+  const p = S.produits[pid], c = await invPickFmt(p), u = U(p);
+  if (!c) return;
   const r = await modal('<h3>' + cap(ctw(p)) + (fem(p) ? " entamée" : " entamé") + '</h3><p class="muted">' + esc(p.nom) + " — niveau estimé " + (fem(p) ? "de la " : "du ") + ctw(p) + " de " + fmtN(c) + " " + esc(u) + "</p>" +
     '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">' + PCTS.map(x =>
       '<button class="btn" style="flex-direction:column;min-height:70px;gap:2px" data-m="' + x + '"><span style="display:block;width:28px;height:30px;border:2px solid var(--ink);border-radius:4px;position:relative;overflow:hidden"><span style="position:absolute;left:0;right:0;bottom:0;height:' + x + '%;background:var(--acc)"></span></span><span>' + x + " %</span><small class=\"muted\">≈ " + fmtN(x / 100 * c) + " " + esc(u) + "</small></button>").join("") +
     '</div><div class="acts"><button class="btn" data-m="cancel">Annuler</button></div>');
   if (!r) return;
-  const it = invItem(pid); it.open.push(+r.v); it.done = true; invRefresh(pid);
+  const it = invItem(pid); it.open.push({ c, p: +r.v }); it.done = true; invRefresh(pid);
 }
 async function invValidate() {
   const pids = invCounted(), cpl = invComplet(); if (!pids.length && !cpl) return;
@@ -2390,7 +2415,7 @@ VIEWS.print = {
     h += "<h3>Stock</h3><table class=\"sh\"><thead><tr><th>Produit</th><th>N° AMM</th><th>Statut réglementaire</th><th class=\"r\">Quantité</th><th class=\"r\">Équiv. contenants</th><th>Dernier inventaire</th></tr></thead><tbody>";
     h += ps.length ? ps.map(([id, p]) => {
       const q = st[id] || 0, c = +p.contenance;
-      return "<tr" + (isBanned(p) ? ' class="ban"' : "") + "><td><b>" + esc(p.nom) + "</b>" + (p.commande && p.commande.enCours ? "<br><small>Commande en cours</small>" : "") + "</td><td>" + esc((p.ephy && p.ephy.amm) || p.amm || "—") + "</td><td>" + esc(regText(p)) + '</td><td class="r"><b>' + fmtN(q) + " " + esc(U(p)) + '</b></td><td class="r">' + (c > 0 ? fmtN(q / c) + " " + ctw(p, q / c) + " × " + fmtN(c) + " " + esc(U(p)) : "—") + "</td><td>" + (p.invLe ? fmtDate(p.invLe) : "—") + "</td></tr>";
+      return "<tr" + (isBanned(p) ? ' class="ban"' : "") + "><td><b>" + esc(p.nom) + "</b>" + (p.commande && p.commande.enCours ? "<br><small>Commande en cours</small>" : "") + "</td><td>" + esc((p.ephy && p.ephy.amm) || p.amm || "—") + "</td><td>" + esc(regText(p)) + '</td><td class="r"><b>' + fmtN(q) + " " + esc(U(p)) + '</b></td><td class="r">' + (multiF(p) ? ctP(p) + " de " + esc(fmtsTxt(p)) : c > 0 ? fmtN(q / c) + " " + ctw(p, q / c) + " × " + fmtN(c) + " " + esc(U(p)) : "—") + "</td><td>" + (p.invLe ? fmtDate(p.invLe) : "—") + "</td></tr>";
     }).join("") : '<tr><td colspan="6">Aucun produit.</td></tr>';
     h += "</tbody></table>";
     h += "<h3>Personnes inscrites sur l'application</h3><table class=\"sh\"><thead><tr><th>Prénom</th><th>Rôle</th><th>N° de certificat Certiphyto</th></tr></thead><tbody>";
@@ -2628,12 +2653,13 @@ const A = {
   invOne: d => go("inv", { only: d.id }),
   invFlt: d => { S.f.flt = d.k; render(); },
   invMode: d => { invItem(d.id).mode = d.m; invRefresh(d.id); },
-  invFull: d => { const it = invItem(d.id); it.full = Math.max(0, (it.full || 0) + (+d.d)); it.done = true; invRefresh(d.id); },
+  invFull: d => { const it = invItem(d.id), p = S.produits[d.id], c = +d.c || +p.contenance || pFormats(p)[0]; it.fulls[c] = Math.max(0, itFull(it, c) + (+d.d)); it.done = true; invRefresh(d.id); },
   invAddOpen: d => invPickPct(d.id),
+  qFmt: d => { S.f.fmt = +d.c; render(); },
   invDelOpen: d => { const it = invItem(d.id); it.open.splice(+d.i, 1); invRefresh(d.id); },
-  invZero: d => { const it = invItem(d.id); it.full = 0; it.open = []; it.direct = "0"; it.done = true; invRefresh(d.id); },
+  invZero: d => { const it = invItem(d.id); it.fulls = {}; it.open = []; it.direct = "0"; it.done = true; invRefresh(d.id); },
   invUndo: d => { delete invState()[d.id]; invRefresh(d.id); },
-  invMode: d => { invState(); const was = S.inv.mode || "partiel"; if (was === d.k) return; S.inv.mode = d.k; invPersist(); render(); },
+  invKind: d => { invState(); const was = S.inv.mode || "partiel"; if (was === d.k) return; S.inv.mode = d.k; invPersist(); render(); },
   invRestart: async () => { if (!await confirmBox("Tout recommencer ?", "Les comptages saisis sur cet appareil seront effacés (rien n'a encore été enregistré dans le stock).", "Recommencer", true)) return; S.inv = null; store.del(INV_KEY); render(); },
   invValidate: () => invValidate(),
   invScan: () => scan(code => invGotCode(code)),
