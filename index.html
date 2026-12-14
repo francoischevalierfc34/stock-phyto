@@ -1154,6 +1154,8 @@ function parseDateFr(v) {
 }
 const hnorm = h => norm(h).replace(/[^a-z0-9]+/g, " ").trim();
 const findCol = (headers, test) => headers.findIndex(h => test(hnorm(h)));
+// Cultures retenues pour les usages : pommier, poirier, prunier et groupes fruits à pépins / à noyau.
+const EPHY_FRUITS = /pommier|poirier|prunier|cognassier|nashi|pepins?|noyau|arbres? fruitiers?|fruitiers/;
 function colsOf(headers) {
   const c = {
     amm: findCol(headers, h => /\bamm\b/.test(h) && !/reference/.test(h)),
@@ -1167,6 +1169,14 @@ function colsOf(headers) {
     finDist: findCol(headers, h => /fin/.test(h) && /distribution/.test(h)),
     finUtil: findCol(headers, h => /fin/.test(h) && /utilisation/.test(h)),
     usage: findCol(headers, h => /identifiant usage lib/.test(h)),
+    dose: (i => i >= 0 ? i : findCol(headers, h => /^dose/.test(h) && !/unit|min/.test(h)))(findCol(headers, h => h === "dose retenue")),
+    doseU: (i => i >= 0 ? i : findCol(headers, h => /dose/.test(h) && /unit/.test(h) && !/min/.test(h)))(findCol(headers, h => h === "dose retenue unite")),
+    bbchMin: findCol(headers, h => /stade/.test(h) && /min/.test(h)),
+    bbchMax: findCol(headers, h => /stade/.test(h) && /max/.test(h)),
+    nbMax: findCol(headers, h => /nombre/.test(h) && /max/.test(h) && /appli/.test(h)),
+    dar: findCol(headers, h => /delai avant recolte/.test(h) && !/bbch/.test(h)),
+    interv: findCol(headers, h => /intervalle/.test(h) && /appli/.test(h)),
+    cond: findCol(headers, h => /condition/.test(h) && /emploi/.test(h)),
     usage2: findCol(headers, h => /^identifiant usage$/.test(h) || /^usage$/.test(h) || /libelle usage/.test(h))
   };
   if (c.usage < 0) c.usage = c.usage2;
@@ -1233,6 +1243,19 @@ async function ephyImport(fileOrBlob) {
           if (!rec.etat && c.etat >= 0 && r[c.etat]) rec.etat = r[c.etat].trim();
           const fd = c.finDist >= 0 ? parseDateFr(r[c.finDist]) : null, fu = c.finUtil >= 0 ? parseDateFr(r[c.finUtil]) : null;
           rec._ufd = maxD(rec._ufd, fd); rec._ufu = maxD(rec._ufu, fu);
+          // usages autorisés sur fruits à pépins / à noyau, gardés pour l'aide à la décision
+          if (c.usage >= 0) {
+            const lab = String(r[c.usage] || "").trim(), parts = lab.split("*").map(x => x.trim());
+            const etU = c.etatUsage >= 0 ? norm(r[c.etatUsage] || "") : "";
+            if (parts.length >= 2 && EPHY_FRUITS.test(norm(parts[0])) && !/retir|refus/.test(etU) && !(fu && fu < today())) {
+              const num = i => i >= 0 ? (parseFloat(String(r[i] || "").replace(",", ".")) || null) : null;
+              const key = lab + "|" + (c.dose >= 0 ? r[c.dose] : "");
+              if (!rec._ok) rec._ok = new Map();
+              if (!rec._ok.has(key) && rec._ok.size < 60) rec._ok.set(key, { culture: parts[0], cible: parts[parts.length - 1], mode: parts.length > 2 ? parts[1] : "",
+                dose: num(c.dose), unite: c.doseU >= 0 ? String(r[c.doseU] || "").trim() : "", bbchMin: num(c.bbchMin), bbchMax: num(c.bbchMax),
+                nbMax: num(c.nbMax), dar: num(c.dar), intervalle: num(c.interv), cond: c.cond >= 0 ? String(r[c.cond] || "").trim().slice(0, 300) : "" });
+            }
+          }
           if (fu && fu >= limit && c.usage >= 0) {
             const lab = String(r[c.usage] || "").trim().slice(0, 160);
             if (lab && !rec._us.has(lab)) rec._us.set(lab, { usage: lab, finDistribution: fd, finUtilisation: fu, etat: c.etatUsage >= 0 ? String(r[c.etatUsage] || "").trim() : "" });
@@ -1252,7 +1275,8 @@ async function ephyImport(fileOrBlob) {
       if (rec.fin_utilisation) nFin++;
       const us = [...rec._us.values()].sort((a, b) => a.finUtilisation.localeCompare(b.finUtilisation)).slice(0, 40);
       out.push({ amm: rec.amm, nom: rec.nom, seconds_noms: rec.seconds_noms, titulaire: rec.titulaire, type_produit: rec.type_produit, etat: rec.etat,
-        date_retrait: rec.date_retrait, fin_distribution: rec.fin_distribution, fin_utilisation: rec.fin_utilisation, usages_fin: us });
+        date_retrait: rec.date_retrait, fin_distribution: rec.fin_distribution, fin_utilisation: rec.fin_utilisation, usages_fin: us,
+        usages: rec._ok ? [...rec._ok.values()] : [] });
     }
     if (!out.length) throw new Error("Aucun produit lu (" + diag.join(" ; ") + ").");
     const info = out.length + " produits, dont " + nFin + " avec une date de fin d'utilisation";
@@ -2756,7 +2780,7 @@ function vgTreatTime(l) { const h = /^\d{1,2}:\d{2}$/.test(l.heureFin || "") ? l
 function vgCovers(l, cible) {
   const pr = ((S.vg.data || {}).params || {})[l.produitId];
   if (pr && (pr.cibles || []).includes(cible)) return true;
-  return vgNorm(l.cible).includes(vgNorm(cible)) || (cible === "Puceron cendré" && /puceron cendre|dysaphis/.test(vgNorm(l.cible)));
+  return vgNorm(l.cible).includes(vgNorm(cible)) || (vgMapCible(l.cible) === cible);
 }
 // État de protection d'une parcelle pour une cible.
 function vgStatus(pid, cible) {
@@ -2869,6 +2893,7 @@ VIEWS.vgprods = {
     if (!S.vg || !S.vg.data) { vgLoad().then(() => S.view === "vgprods" && render()).catch(e => toast(e.message, "err")); return h + '<div class="spin"></div>'; }
     const P = S.vg.data.params || {};
     h += "<h1>Persistance et lessivage</h1><p class=\"muted\">Pour chaque produit : les cibles qu'il couvre, sa durée de protection et la pluie qui le lessive. Ce sont ces valeurs qui déclenchent les alertes de renouvellement.</p>";
+    h += '<button class="btn full" style="margin-bottom:10px" data-a="vgFillAll">📚 Préremplir les cibles depuis E-Phy (produits sans cibles)</button>';
     const ps = activeProducts().filter(([, p]) => !isDiff(p)).sort((a, b) => a[1].nom.localeCompare(b[1].nom));
     if (!ps.length) h += '<div class="note info">Aucun produit en stock.</div>';
     h += '<div class="list">' + ps.map(([id, p]) => { const x = P[id] || {};
@@ -2883,11 +2908,14 @@ VIEWS.vgprod = {
     const x = S.f.x || (S.f.x = { ...((S.vg.data.params || {})[S.f.pid] || {}), cibles: [...(((S.vg.data.params || {})[S.f.pid] || {}).cibles || [])] });
     h += "<h1>" + esc(p.nom) + "</h1>";
     h += '<label class="f">Cibles couvertes</label><div style="display:flex;flex-wrap:wrap;gap:6px">' + VG_CIBLES.map(c => '<button class="btn sm' + (x.cibles.includes(c) ? " pri" : "") + '" data-a="vgCible" data-c="' + esc(c) + '">' + esc(c) + "</button>").join("") + "</div>";
+    const ec = vgEphyCibles(S.f.pid);
+    if (ec.length) h += '<button class="btn sm" style="margin-top:8px" data-a="vgFromEphy">📚 Reprendre les cibles d\'E-Phy (' + esc(ec.join(", ")) + ")</button>";
     h += '<div class="row"><div><label class="f">Persistance <small>(jours)</small></label><input class="in" id="vp_per" inputmode="numeric" value="' + esc(x.persistance ?? "") + '" placeholder="ex. 7"></div>' +
       '<div><label class="f">Lessivé à partir de <small>(mm de pluie)</small></label><input class="in" id="vp_les" inputmode="decimal" value="' + esc(x.lessivage != null ? String(x.lessivage).replace(".", ",") : "") + '" placeholder="ex. 25"></div></div>';
     h += '<label class="f">Note <small>(facultatif : source de la valeur, remarque)</small></label><input class="in" id="vp_note" value="' + esc(x.note || "") + '">';
-    h += '<p class="muted" style="font-size:13px">Je ne remplis pas ces valeurs à votre place : prenez-les sur l\'étiquette, la fiche technique ou auprès de votre conseiller. Elles pourront être préremplies à partir du calendrier SudArbo quand je l\'aurai.</p>';
+    h += '<p class="muted" style="font-size:13px">Les cibles peuvent être reprises des usages E-Phy (ci-dessous). E-Phy ne donne ni la persistance ni le seuil de lessivage : prenez-les sur la fiche technique ou auprès de votre conseiller (le calendrier SudArbo pourra en préremplir une partie).</p>';
     h += '<div style="margin-top:14px"><button class="btn pri full" data-a="vgSaveParam">Enregistrer</button></div>';
+    h += '<div style="margin-top:16px">' + vgUsagesHtml(S.f.pid) + "</div>";
     return h;
   }
 };
@@ -3055,6 +3083,45 @@ function vgStadesHtml() {
   h += '<button class="btn pri full" data-a="go" data-v="vgstade">📅 Saisir les stades de la semaine</button>';
   return h;
 }
+/* ---- Cibles proposées à partir des usages E-Phy ---- */
+const VG_MAP = [[/pucerons? cendres?|dysaphis/, "Puceron cendré"], [/puceron/, "Pucerons (autres)"], [/tavelure|venturia/, "Tavelure"], [/oidium|podosphaera/, "Oïdium"],
+  [/carpocapse|cydia/, "Carpocapse"], [/tordeuse/, "Tordeuses"], [/feu bacterien|erwinia/, "Feu bactérien"], [/monili/, "Moniliose"], [/psylle/, "Psylle"],
+  [/acarien|tetranyque|eriophyide/, "Acariens"], [/chancre|nectria|neonectria/, "Chancres"], [/conservation/, "Maladies de conservation"],
+  [/cochenille|pou de san jose/, "Cochenilles"], [/hoplocampe/, "Hoplocampe"]];
+const vgMapCible = t => { const n = vgNorm(t); const m = VG_MAP.find(([re]) => re.test(n)); return m ? m[1] : null; };
+function vgEspPat(esp) { return esp === "poirier" ? /poirier|nashi|pepins?|cognassier|arbres? fruitiers?/ : esp === "prunier" ? /prunier|noyau|arbres? fruitiers?/ : /pommier|pepins?|arbres? fruitiers?/; }
+// Usages E-Phy du produit utiles pour les espèces du verger.
+function vgUsages(pid) {
+  const p = S.produits[pid], us = (p && p.ephy && p.ephy.usages) || [];
+  const esps = [...new Set(((S.vg && vgCfg().parcelles) || []).filter(id => S.parcelles[id]).map(id => vgEsp(S.parcelles[id])))];
+  const pats = (esps.length ? esps : ["pommier", "poirier", "prunier"]).map(vgEspPat);
+  return us.filter(u => pats.some(re => re.test(vgNorm(u.culture))));
+}
+const vgEphyCibles = pid => [...new Set(vgUsages(pid).map(u => vgMapCible(u.cible)).filter(Boolean))];
+function vgUsagesHtml(pid) {
+  const p = S.produits[pid], us = vgUsages(pid);
+  if (!p) return "";
+  if (!String(p.amm || "").trim()) return '<div class="note info" style="font-size:14px">Pas de n° AMM sur la fiche de ce produit : impossible de retrouver ses usages E-Phy.</div>';
+  if (!p.ephy) return '<div class="note info" style="font-size:14px">Produit non trouvé dans les données E-Phy (n° AMM ' + esc(p.amm) + ').</div>';
+  if (!(p.ephy.usages || []).length) return '<div class="note warn" style="font-size:14px">Aucun usage enregistré pour ce produit : relancez l\'import E-Phy (menu Données E-Phy) depuis cette mise à jour pour récupérer les usages.</div>';
+  if (!us.length) return '<div class="note info" style="font-size:14px">E-Phy ne liste aucun usage autorisé de ce produit sur les espèces de votre verger.</div>';
+  const n = (v, u) => v == null ? "—" : fmtD(v) + (u ? " " + esc(u) : "");
+  return '<div class="card" style="font-size:13px"><b style="font-size:15px">Usages autorisés (E-Phy)</b>' + us.map(u => { const m = vgMapCible(u.cible);
+    return '<div style="border-top:1px solid #e3e3e3;margin-top:6px;padding-top:6px"><b>' + esc(u.culture) + " · " + esc(u.cible) + "</b>" + (m && m !== u.cible ? ' <span class="muted">→ ' + esc(m) + "</span>" : m ? "" : ' <span class="muted">(cible non suivie)</span>') +
+      "<br>Dose : " + n(u.dose, u.unite) + " · BBCH " + (u.bbchMin != null || u.bbchMax != null ? (u.bbchMin ?? "?") + "–" + (u.bbchMax ?? "?") : "—") + " · max " + (u.nbMax ?? "—") + " appl." + " · DAR " + (u.dar != null ? u.dar + " j" : "—") + (u.intervalle ? " · intervalle " + u.intervalle + " j" : "") +
+      (u.cond ? '<br><span class="muted">' + esc(u.cond) + "</span>" : "") + "</div>"; }).join("") +
+    '<p class="muted" style="margin:8px 0 0">Source : catalogue E-Phy (Anses), tel qu\'importé dans l\'appli le ' + esc(S.ephyMaj ? fmtDate(String(S.ephyMaj).slice(0, 10)) : "?") + ". L'étiquette fait foi.</p></div>";
+}
+async function vgFillAll() {
+  const P = (S.vg.data || {}).params || {};
+  const todo = activeProducts().filter(([id, p]) => !isDiff(p) && !((P[id] || {}).cibles || []).length && vgEphyCibles(id).length);
+  if (!todo.length) return toast("Rien à préremplir : aucun produit sans cibles n'a d'usage E-Phy reconnu sur vos espèces.", "", 5000);
+  if (!await confirmBox("Préremplir " + todo.length + " produit(s) ?", "Les cibles seront prises dans les usages E-Phy autorisés sur vos espèces. Seuls les produits sans cibles sont modifiés ; persistance et lessivage ne changent pas.", "Préremplir")) return;
+  let n = 0;
+  for (const [id] of todo) { const x = P[id] || {};
+    try { await api("verger_param_save", { p_token: S.token, p_produit_id: id, p_persistance: x.persistance ?? null, p_lessivage: x.lessivage ?? null, p_cibles: vgEphyCibles(id), p_note: x.note || "" }); n++; } catch (e) { toast(e.message, "err"); break; } }
+  await vgLoad(true).catch(() => {}); render(); toast(n + " produit(s) prérempli(s). Vérifiez-les.", "", 4000);
+}
 async function vgSaveCfg() {
   const c = S.f.cfg, lat = parseN($("#vg_lat").value), lon = parseN($("#vg_lon").value);
   const parcelles = [...document.querySelectorAll("[data-vgp]")].filter(e => e.checked).map(e => e.dataset.vgp);
@@ -3159,6 +3226,8 @@ const A = {
   vgSaveCfg: () => vgSaveCfg(),
   vsPick: d => { S.f.date = $("#vs_date").value || S.f.date; S.f.sel[d.id] = +d.b; const row = document.querySelector('[data-vsrow="' + d.id + '"]'); const sl = row ? row.scrollLeft : 0; render(); const r2 = document.querySelector('[data-vsrow="' + d.id + '"]'); if (r2) r2.scrollLeft = sl; },
   vsSave: () => vsSave(),
+  vgFillAll: () => vgFillAll(),
+  vgFromEphy: () => { const x = S.f.x; x.persistance = $("#vp_per").value; x.lessivage = $("#vp_les").value; x.note = $("#vp_note").value; for (const c of vgEphyCibles(S.f.pid)) if (!x.cibles.includes(c)) x.cibles.push(c); render(); toast("Cibles reprises : pensez à enregistrer."); },
   vgSaveParam: () => vgSaveParam(),
   vgCible: d => { const x = S.f.x; x.persistance = $("#vp_per").value; x.lessivage = $("#vp_les").value; x.note = $("#vp_note").value; const i = x.cibles.indexOf(d.c); if (i >= 0) x.cibles.splice(i, 1); else x.cibles.push(d.c); render(); },
   vgRefresh: async () => { if (S.vg) S.vg.meteoAt = 0; try { await vgLoad(true); } catch (e) { toast(e.message, "err"); } render(); },
