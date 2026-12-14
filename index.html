@@ -254,7 +254,7 @@ const multiF = p => pFormats(p).length > 1;
 const fmtsTxt = p => pFormats(p).map(fmtN).join(" ou ") + " " + U(p);
 const bidonsTxt = (p, q) => multiF(p) ? "(" + ctP(p) + " de " + fmtsTxt(p) + ")" : (p && +p.contenance > 0) ? "≈ " + fmtN(q / p.contenance) + " " + ctw(p, q / p.contenance) + " de " + fmtN(p.contenance) + " " + U(p) : "";
 const activeProducts = () => Object.entries(S.produits).filter(([, p]) => p && p.actif !== false).sort((a, b) => norm(a[1].nom).localeCompare(norm(b[1].nom)));
-const byEan = code => { code = String(code).trim(); const e = Object.entries(S.produits).find(([, p]) => p && p.actif !== false && (p.eans || []).includes(code)); return e ? e[0] : null; };
+const byEan = code => { code = String(code).trim(); const n = normCode(code); const e = Object.entries(S.produits).find(([, p]) => p && p.actif !== false && (p.eans || []).some(x => x === code || normCode(x) === n)); return e ? e[0] : null; };
 const openAlerts = () => Object.entries(S.alertes).filter(([, a]) => a && !a.resolu).sort((a, b) => String(b[1].createdAt).localeCompare(String(a[1].createdAt)));
 const openOrders = () => activeProducts().filter(([, p]) => p.commande && p.commande.enCours);
 const isLow = (p, q) => q < 0 || (+p.seuil > 0 && q <= +p.seuil);
@@ -455,13 +455,39 @@ function loadZXing() {
 function zxHints() {
   const h = new Map(); h.set(ZXing.DecodeHintType.TRY_HARDER, true);
   const F = ZXing.BarcodeFormat;
-  h.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.QR_CODE, F.DATA_MATRIX]);
+  h.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.ITF, F.DATA_MATRIX]);
   return h;
+}
+/* ---- Contrôle des codes lus ---- */
+// Clé de contrôle GS1 (EAN-8, UPC-A, EAN-13, GTIN-14) : élimine la plupart des lectures fausses.
+function gs1Ok(d) {
+  if (!/^\d+$/.test(d) || ![8, 12, 13, 14].includes(d.length)) return false;
+  let s = 0;
+  for (let i = d.length - 2, k = 3; i >= 0; i--, k = 4 - k) s += +d[i] * k;
+  return (10 - s % 10) % 10 === +d[d.length - 1];
+}
+// Ramène les différentes écritures d'un même article à un seul code (EAN-13 si possible).
+function normCode(raw) {
+  let c = String(raw || "").replace(/[\x1d\s]/g, "").trim();
+  const gs = c.match(/^(?:\]d2|\]C1)?\(?01\)?(\d{14})/);    // DataMatrix / GS1-128 : (01) + GTIN-14
+  if (gs) c = gs[1];
+  if (/^\d{14}$/.test(c) && c[0] === "0") c = c.slice(1);    // GTIN-14 commençant par 0 → EAN-13
+  if (/^\d{12}$/.test(c) && gs1Ok(c)) c = "0" + c;          // UPC-A → EAN-13
+  return c;
+}
+// Code acceptable ? Les codes numériques de type EAN/UPC doivent avoir une clé juste.
+function codeOk(c) {
+  if (!c || c.length < 6) return false;
+  if (/^\d+$/.test(c) && [8, 12, 13, 14].includes(c.length)) return gs1Ok(c);
+  return true;
 }
 async function decodeImage(file) {
   const bmp = await createImageBitmap(file);
   if ("BarcodeDetector" in window) {
-    try { const r = await new BarcodeDetector().detect(bmp); if (r && r.length) return r[0].rawValue; } catch (e) {}
+    try {
+      const r = await new BarcodeDetector().detect(bmp);
+      for (const x of r || []) { const c = normCode(x.rawValue); if (codeOk(c)) return c; }
+    } catch (e) {}
   }
   const sc = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
   const c = document.createElement("canvas");
@@ -469,31 +495,98 @@ async function decodeImage(file) {
   c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
   await loadZXing();
   const res = await new ZXing.BrowserMultiFormatReader(zxHints()).decodeFromImageUrl(c.toDataURL("image/jpeg", 0.92));
-  return res.getText();
+  const code = normCode(res.getText());
+  if (!codeOk(code)) throw new Error("clé invalide");
+  return code;
 }
-let camCb = null, liveReader = null;
-function stopLive() { try { if (liveReader) liveReader.reset(); } catch (e) {} liveReader = null; $("#modal").innerHTML = ""; }
+/* ---- Lecture en direct ----
+   1. détecteur natif du téléphone (BarcodeDetector, très fiable sur Android) s'il existe, sinon ZXing ;
+   2. on n'analyse que la zone du cadre (moins de bruit, plus rapide) ;
+   3. un code n'est accepté que s'il a une clé de contrôle juste ET qu'il est lu 2 fois de suite à l'identique. */
+let camCb = null, cam = null;
+function stopLive() {
+  if (cam) { cam.on = false; clearTimeout(cam.t); try { cam.stream.getTracks().forEach(t => t.stop()); } catch (e) {} }
+  cam = null; $("#modal").innerHTML = "";
+}
 function photoScan() { const i = $("#camfile"); i.value = ""; i.click(); }
 function gotCode(code) {
   const cb = camCb; camCb = null; stopLive();
   try { if (navigator.vibrate) navigator.vibrate(80); } catch (e) {}
   if (cb) cb(String(code).trim());
 }
+const NATIVE_FMTS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "itf", "data_matrix"];
+async function nativeDetector() {
+  if (!("BarcodeDetector" in window)) return null;
+  try {
+    const sup = await BarcodeDetector.getSupportedFormats();
+    const f = NATIVE_FMTS.filter(x => sup.includes(x));
+    return f.includes("ean_13") ? new BarcodeDetector({ formats: f }) : null;
+  } catch (e) { return null; }
+}
 async function scan(cb) {
   camCb = cb;
   if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return photoScan();
   $("#modal").innerHTML = '<div class="bk"><div class="bx"><h3>Scanner le code-barre</h3>' +
     '<div style="position:relative"><video id="cam" playsinline muted autoplay style="width:100%;border-radius:12px;background:#000;aspect-ratio:4/3;object-fit:cover;display:block"></video>' +
-    '<div style="position:absolute;left:10%;right:10%;top:38%;height:24%;border:3px solid #fff;border-radius:10px;box-shadow:0 0 0 999px #0005;pointer-events:none"></div></div>' +
-    '<p class="muted" id="camtxt">Placez le code-barre dans le cadre, à 15–20 cm.</p>' +
+    '<div id="camframe" style="position:absolute;left:8%;right:8%;top:34%;height:32%;border:3px solid #fff;border-radius:10px;box-shadow:0 0 0 999px #0005;pointer-events:none;transition:border-color .15s"></div>' +
+    '<button id="camtorch" class="btn sm" style="position:absolute;right:8px;top:8px;display:none">🔦</button></div>' +
+    '<p class="muted" id="camtxt">Placez le code-barre bien à plat dans le cadre, à 10–20 cm, sans reflet.</p>' +
     '<div class="acts"><button class="btn" id="camx">Annuler</button><button class="btn" id="camph">📷 Prendre une photo</button></div></div></div>';
   $("#camx").onclick = () => { camCb = null; stopLive(); };
   $("#camph").onclick = () => { stopLive(); photoScan(); };
+  const me = cam = { on: true, last: "", n: 0, t: 0, stream: null };
   try {
-    await loadZXing();
-    if (!camCb || !$("#cam")) return;
-    liveReader = new ZXing.BrowserMultiFormatReader(zxHints(), 250);
-    await liveReader.decodeFromConstraints({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } } }, $("#cam"), (res) => { if (res && camCb) gotCode(res.getText()); });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+      facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 },
+      advanced: [{ focusMode: "continuous" }] } });
+    me.stream = stream;
+    if (!me.on || cam !== me) { stream.getTracks().forEach(t => t.stop()); return; }
+    const v = $("#cam"); v.srcObject = stream; await v.play().catch(() => {});
+    const track = stream.getVideoTracks()[0];
+    try {   // autofocus continu + lampe si le téléphone le permet
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (caps.focusMode && caps.focusMode.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+      if (caps.torch) { const b = $("#camtorch"); b.style.display = ""; let on = false; b.onclick = async () => { on = !on; try { await track.applyConstraints({ advanced: [{ torch: on }] }); b.classList.toggle("pri", on); } catch (e) {} }; }
+    } catch (e) {}
+    const det = await nativeDetector();
+    let zx = null, hints = null;
+    if (!det) { await loadZXing(); zx = new ZXing.MultiFormatReader(); hints = zxHints(); zx.setHints(hints); }
+    const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true });
+    const accept = raw => {
+      const c = normCode(raw);
+      if (!codeOk(c)) return;
+      me.miss = 0;
+      if (c === me.last) me.n++; else { me.last = c; me.n = 1; }
+      const fr = $("#camframe"); if (fr) fr.style.borderColor = me.n >= 2 ? "#3fbf5f" : "#ffd54a";
+      if (me.n >= 2 && camCb) gotCode(c);
+    };
+    const tick = async () => {
+      if (!me.on || cam !== me) return;
+      try {
+        const vw = v.videoWidth, vh = v.videoHeight;
+        if (vw && vh) {
+          // zone du cadre (avec un peu de marge), en tenant compte du recadrage « cover » 4:3
+          const ar = 4 / 3, sw = vw / vh > ar ? vh * ar : vw, sh = vw / vh > ar ? vh : vw / ar;
+          const ox = (vw - sw) / 2, oy = (vh - sh) / 2;
+          const x = ox + sw * 0.04, y = oy + sh * 0.26, w = sw * 0.92, h = sh * 0.48;
+          const sc = Math.min(1, 1280 / w);
+          cv.width = Math.round(w * sc); cv.height = Math.round(h * sc);
+          cx.drawImage(v, x, y, w, h, 0, 0, cv.width, cv.height);
+          if (det) {
+            const r = await det.detect(cv);
+            if (r && r.length) accept(r[0].rawValue); else if (me.n && ++me.miss > 6) { me.n = 0; me.miss = 0; }
+          } else {
+            try {
+              const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)));
+              accept(zx.decode(bmp, hints).getText());
+            } catch (e) { /* rien dans l'image */ }
+          }
+        }
+      } catch (e) {}
+      if (me.on && cam === me) me.t = setTimeout(tick, det ? 90 : 120);
+    };
+    me.miss = 0;
+    tick();
   } catch (e) {
     stopLive();
     if (camCb) { toast("Caméra indisponible : prenez une photo du code-barre.", "err", 4000); photoScan(); }
