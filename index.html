@@ -881,9 +881,9 @@ function readProductForm() {
 VIEWS.newprod = {
   html() {
     const f = S.f;
-    return topbar("Nouveau produit", f.then === "entree" ? "home" : "stock") + "<h1>Nouveau produit</h1>" +
+    return topbar("Nouveau produit", f.then === "entree" ? "home" : f.then === "inv" ? "inv" : "stock") + "<h1>Nouveau produit</h1>" +
       productForm({ nom: f.nom || "", eans: f.ean ? [f.ean] : [], unite: "L" }) +
-      '<div style="margin-top:20px"><button class="btn pri full" data-a="createProduct">' + (f.then === "entree" ? "Créer et saisir la livraison" : "Créer le produit") + "</button></div>";
+      '<div style="margin-top:20px"><button class="btn pri full" data-a="createProduct">' + (f.then === "entree" ? "Créer et saisir la livraison" : f.then === "inv" ? "Créer et le compter" : "Créer le produit") + "</button></div>";
   }
 };
 async function createProduct() {
@@ -894,6 +894,7 @@ async function createProduct() {
   const id = res.r;
   if (S.f.cmdLibre) { const cl = S.f.cmdLibre; await act("cmd_libre_statut", { p_id: cl, p_statut: "recue", p_produit_id: id }, "Commande clôturée"); }
   if (!S.produits[id]) return go("stock");
+  if (S.f.then === "inv") { go("inv", {}); setTimeout(() => { if (S.view === "inv" && S.produits[id]) invCountBox(id); }, 50); return; }
   if (S.f.then === "entree") go("qty", { mode: "entree", pid: id, unit: d.p_contenance ? "bidons" : "vol", n: "", date: today() });
   else go("produit", { pid: id });
 }
@@ -1286,6 +1287,8 @@ VIEWS.inv = {
       h += "<p class=\"muted\">Comptez les contenants pleins (bidons, sacs, boîtes) et, pour chaque contenant entamé, estimez son niveau à l'œil. L'appli calcule la quantité et corrige le stock à la validation.</p>";
       if (started) h += '<div class="note info">' + (invComplet() ? "Inventaire complet" : "Recomptage") + ' en cours depuis le ' + fmtDate(S.inv.started) + " : <b id=\"inv_count\">" + done + " / " + total + "</b> produits comptés. Vous pouvez fermer l'appli et reprendre plus tard sur cet appareil. <button class=\"link\" data-a=\"invRestart\">Tout recommencer</button></div>";
       h += invSearchBar();
+      h += '<button class="btn full" style="margin:0 0 10px" data-a="go" data-v="newprod" data-then="inv">➕ Nouveau produit (pas encore dans la liste)</button>';
+      if (!activeProducts().length) h += '<div class="note info">Aucun produit enregistré pour l\'instant. Scannez un produit (le code inconnu proposera de le créer) ou touchez « ➕ Nouveau produit » : après la création, vous revenez ici pour le compter.</div>';
       h += '<div class="chips">' + [["all", "Tous"], ["todo", "Pas encore comptés"]].map(([k, l]) => '<button class="chip ' + ((S.f.flt || "all") === k ? "on" : "") + '" data-a="invFlt" data-k="' + k + '">' + l + "</button>").join("") + "</div>";
     }
     h += '<div id="inv_list"></div><div id="inv_foot" style="position:sticky;bottom:10px;margin-top:14px"></div>';
@@ -1320,7 +1323,11 @@ function invSearchBar() {
 }
 function invGotCode(code) {
   const pid = byEan(code);
-  if (!pid) return toast("Code-barre " + code + " inconnu : cherchez le produit par son nom.", "err", 5000);
+  if (!pid) {
+    if (!isDec() || S.f.req) return toast("Code-barre " + code + " inconnu : cherchez le produit par son nom.", "err", 5000);
+    confirmBox("Code-barre inconnu", "Le code " + code + " ne correspond à aucun produit. Le créer maintenant ? (si le produit existe déjà sous un autre code, annulez et cherchez-le par son nom pour lui ajouter ce code)", "➕ Créer le produit").then(ok => { if (ok) go("newprod", { ean: code, then: "inv" }); });
+    return;
+  }
   const p = S.produits[pid];
   if (S.f.req) { const d = S.demandes[S.f.req]; if (d && d.produits && !d.produits.includes(pid)) return toast("« " + p.nom + " » ne fait pas partie de cet inventaire.", "err", 4000); }
   if (S.f.q || S.f.flt === "todo") { S.f.q = ""; S.f.flt = "all"; const q = $("#inv_q"); if (q) q.value = ""; document.querySelectorAll("[data-a=invFlt]").forEach(b => b.classList.toggle("on", b.dataset.k === "all")); invList(); }
@@ -2583,7 +2590,7 @@ async function saveUser() {
 
 /* ===================== Actions (clics) ===================== */
 const A = {
-  go: d => { const [v, pid] = String(d.v).split(":"); go(v, (pid || d.pid) ? { pid: pid || d.pid } : {}); },
+  go: d => { const [v, pid] = String(d.v).split(":"); const o = (pid || d.pid) ? { pid: pid || d.pid } : {}; if (d.then) o.then = d.then; go(v, o); },
   retry: () => boot(),
   doSetup: () => doSetup(),
   who: d => go("code", { uid: d.id, name: d.n, code: "" }),
