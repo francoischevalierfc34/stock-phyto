@@ -1177,6 +1177,7 @@ function invState() {
   if (!S.inv || S.invKey !== invKey()) { const d = store.get(invKey()); S.inv = (d && d.items) ? d : { started: today(), items: {} }; S.invKey = invKey(); }
   return S.inv.items;
 }
+const invComplet = () => !S.f.req && !S.f.only && !!(S.inv && S.inv.mode === "complet");
 function invPersist() { if (!S.f.only && S.inv) store.set(S.invKey, S.inv); }
 const myReq = id => { const d = S.demandes && S.demandes[id]; return d && d.statut === "ouverte" && S.me && d.userId === S.me.id ? d : null; };
 const blind = () => !isDec();   // les opérateurs comptent sans voir le stock théorique
@@ -1244,7 +1245,7 @@ function invFooter() {
   const el = $("#inv_foot"); if (!el) return;
   const n = invCounted().length;
   const ic = $("#inv_count"); if (ic) ic.textContent = n + " / " + activeProducts().length;
-  el.innerHTML = '<button class="btn pri full" data-a="invValidate" ' + (n ? "" : "disabled") + ">" + (S.f.req ? "Envoyer le comptage (" : "Valider " + (S.f.only ? "le comptage" : "l'inventaire (")) + (S.f.only ? "" : n + " produit" + (n > 1 ? "s" : "") + ")") + "</button>";
+  el.innerHTML = '<button class="btn pri full" data-a="invValidate" ' + (n || invComplet() ? "" : "disabled") + ">" + (S.f.req ? "Envoyer le comptage (" : "Valider " + (S.f.only ? "le comptage" : invComplet() ? "l'inventaire complet (" : "le recomptage (")) + (S.f.only ? "" : n + " produit" + (n > 1 ? "s" : "") + ")") + "</button>";
 }
 function invList() {
   const el = $("#inv_list"); if (!el) return;
@@ -1276,8 +1277,14 @@ VIEWS.inv = {
       h += '<button class="btn full" style="margin-bottom:10px" data-a="go" data-v="invreq">📤 Demander un inventaire à un opérateur</button>';
       const items = invState(), started = Object.values(items).some(i => i.done);
       const total = activeProducts().length, done = invCounted().length;
-      h += "<h1>Inventaire</h1><p class=\"muted\">Comptez les contenants pleins (bidons, sacs, boîtes) et, pour chaque contenant entamé, estimez son niveau à l'œil. L'appli calcule la quantité et corrige le stock à la validation. Les produits non comptés ne sont pas modifiés.</p>";
-      if (started) h += '<div class="note info">Inventaire en cours depuis le ' + fmtDate(S.inv.started) + " : <b id=\"inv_count\">" + done + " / " + total + "</b> produits comptés. Vous pouvez fermer l'appli et reprendre plus tard sur cet appareil. <button class=\"link\" data-a=\"invRestart\">Tout recommencer</button></div>";
+      h += "<h1>Inventaire</h1>";
+      const cpl = invComplet();
+      h += '<div class="seg" style="margin-bottom:8px"><button data-a="invMode" data-k="partiel" class="' + (cpl ? "" : "on") + '">🔄 Recomptage partiel</button><button data-a="invMode" data-k="complet" class="' + (cpl ? "on" : "") + '">📋 Inventaire complet</button></div>';
+      h += cpl
+        ? '<div class="note warn" style="font-size:15px"><b>Inventaire complet</b> : tout le stock est recompté. À la validation, les produits <b>non comptés sont remis à zéro</b> (considérés absents). À faire en une fois, ou sur plusieurs jours sur cet appareil avant de valider.</div>'
+        : '<div class="note info" style="font-size:15px"><b>Recomptage partiel</b> : seuls les produits que vous comptez sont corrigés, les autres ne bougent pas. Vous pouvez valider 30 % aujourd\'hui et le reste demain, en plusieurs fois.</div>';
+      h += "<p class=\"muted\">Comptez les contenants pleins (bidons, sacs, boîtes) et, pour chaque contenant entamé, estimez son niveau à l'œil. L'appli calcule la quantité et corrige le stock à la validation.</p>";
+      if (started) h += '<div class="note info">' + (invComplet() ? "Inventaire complet" : "Recomptage") + ' en cours depuis le ' + fmtDate(S.inv.started) + " : <b id=\"inv_count\">" + done + " / " + total + "</b> produits comptés. Vous pouvez fermer l'appli et reprendre plus tard sur cet appareil. <button class=\"link\" data-a=\"invRestart\">Tout recommencer</button></div>";
       h += invSearchBar();
       h += '<div class="chips">' + [["all", "Tous"], ["todo", "Pas encore comptés"]].map(([k, l]) => '<button class="chip ' + ((S.f.flt || "all") === k ? "on" : "") + '" data-a="invFlt" data-k="' + k + '">' + l + "</button>").join("") + "</div>";
     }
@@ -1384,14 +1391,16 @@ async function invPickPct(pid) {
   const it = invItem(pid); it.open.push(+r.v); it.done = true; invRefresh(pid);
 }
 async function invValidate() {
-  const pids = invCounted(); if (!pids.length) return;
+  const pids = invCounted(), cpl = invComplet(); if (!pids.length && !cpl) return;
+  const zeros = cpl ? activeProducts().filter(([id, p]) => !pids.includes(id) && Math.abs(+p.stock || 0) > 1e-9) : [];
   const rows = pids.map(pid => { const p = S.produits[pid], r = invCalc(pid), d = Math.round((r.q - (+p.stock || 0)) * 1000) / 1000; return { pid, p, r, d }; });
   const ecarts = rows.filter(x => Math.abs(x.d) > 1e-9);
   const list = rows.map(x => '<div style="padding:6px 0;border-bottom:1px solid var(--line);font-size:14px"><b>' + esc(x.p.nom) + "</b><br>" + (blind() ? "Compté : " + fmtN(x.r.q) + " " + esc(U(x.p)) : fmtN(+x.p.stock || 0) + " → " + fmtN(x.r.q) + " " + esc(U(x.p)) + (Math.abs(x.d) > 1e-9 ? " (<b>" + (x.d > 0 ? "+" : "") + fmtN(x.d) + "</b>)" : " ✓")) + "</div>").join("");
-  const ok = await modal("<h3>" + (S.f.req ? "Envoyer le comptage ?" : "Valider l'inventaire ?") + "</h3><p class=\"muted\">" + rows.length + " produit(s) compté(s)" + (blind() ? "." : ", " + ecarts.length + " correction(s) de stock.") + "</p>" +
-    '<div style="max-height:45vh;overflow:auto">' + list + '</div><div class="acts"><button class="btn" data-m="cancel">Revenir</button><button class="btn pri" data-m="ok">Valider</button></div>');
+  const zl = zeros.length ? '<div class="note bad" style="font-size:14px;margin-top:10px"><b>' + zeros.length + " produit(s) non compté(s) seront remis à zéro :</b><br>" + zeros.map(([, p]) => esc(p.nom) + " (" + fmtN(+p.stock || 0) + " " + esc(U(p)) + " → 0)").join("<br>") + "</div>" : "";
+  const ok = await modal("<h3>" + (S.f.req ? "Envoyer le comptage ?" : cpl ? "Valider l'inventaire complet ?" : S.f.only ? "Valider le comptage ?" : "Valider le recomptage ?") + "</h3><p class=\"muted\">" + rows.length + " produit(s) compté(s)" + (blind() ? "." : ", " + ecarts.length + " correction(s) de stock.") + (cpl ? "" : S.f.req || S.f.only ? "" : " Les produits non comptés ne changent pas.") + "</p>" +
+    '<div style="max-height:45vh;overflow:auto">' + list + zl + '</div><div class="acts"><button class="btn" data-m="cancel">Revenir</button><button class="btn pri" data-m="ok">Valider</button></div>');
   if (!ok) return;
-  const res = await act("inventaire_lot", { p_items: rows.map(x => ({ produit_id: x.pid, reel: x.r.q, detail: x.r.detail })), p_demande_id: S.f.req || null });
+  const res = await act("inventaire_lot", { p_items: rows.map(x => ({ produit_id: x.pid, reel: x.r.q, detail: x.r.detail })), p_demande_id: S.f.req || null, p_complet: cpl });
   if (!res) return;
   if (S.f.req) {
     store.del(S.invKey); S.inv = null;
@@ -1399,7 +1408,8 @@ async function invValidate() {
   }
   if (S.f.only) { toast(ecarts.length ? "Stock corrigé" : "Stock conforme, date d'inventaire notée"); return go("produit", { pid: S.f.only }); }
   S.inv = null; store.del(INV_KEY);
-  go("done", { txt: "Inventaire enregistré", what: rows.length + " produit(s) compté(s), " + ecarts.length + " stock(s) corrigé(s). Les écarts apparaissent dans l'historique (type « Inventaire »)." });
+  const z = (res.r && res.r.zero) || 0;
+  go("done", { txt: cpl ? "Inventaire complet enregistré" : "Recomptage enregistré", what: rows.length + " produit(s) compté(s), " + ecarts.length + " stock(s) corrigé(s)" + (cpl ? ", " + z + " produit(s) non trouvé(s) remis à zéro" : "") + ". Les écarts apparaissent dans l'historique (type « Inventaire »)." + (cpl ? "" : " Vous pourrez recompter d'autres produits plus tard.") });
 }
 
 /* ---------- Demande d'inventaire à un opérateur ---------- */
@@ -2616,6 +2626,7 @@ const A = {
   invDelOpen: d => { const it = invItem(d.id); it.open.splice(+d.i, 1); invRefresh(d.id); },
   invZero: d => { const it = invItem(d.id); it.full = 0; it.open = []; it.direct = "0"; it.done = true; invRefresh(d.id); },
   invUndo: d => { delete invState()[d.id]; invRefresh(d.id); },
+  invMode: d => { invState(); const was = S.inv.mode || "partiel"; if (was === d.k) return; S.inv.mode = d.k; invPersist(); render(); },
   invRestart: async () => { if (!await confirmBox("Tout recommencer ?", "Les comptages saisis sur cet appareil seront effacés (rien n'a encore été enregistré dans le stock).", "Recommencer", true)) return; S.inv = null; store.del(INV_KEY); render(); },
   invValidate: () => invValidate(),
   invScan: () => scan(code => invGotCode(code)),
