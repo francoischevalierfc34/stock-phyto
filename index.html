@@ -2836,6 +2836,35 @@ function vgMeteoHtml() {
   h += '<p style="margin:8px 0 0;font-size:14px">Dernières 24 h : <b>' + fmtN(r24 || 0) + " mm</b> · Prochaines 48 h : <b>" + fmtN(n48 || 0) + " mm</b> annoncés</p></div>";
   return h;
 }
+// Cibles suivies et état de protection par parcelle.
+function vgProt() {
+  const c = vgCfg(), d = S.vg.data, parcs = (c.parcelles || []).filter(id => S.parcelles[id]), used = new Set();
+  for (const p of Object.values(d.params || {})) (p.cibles || []).forEach(x => used.add(x));
+  for (const l of d.registre || []) VG_CIBLES.forEach(x => { if (vgCovers(l, x)) used.add(x); });
+  const rtOn = c.rt && parcs.some(id => vgEsp(S.parcelles[id]) !== "prunier");
+  if (rtOn) used.add("Tavelure");
+  const out = VG_CIBLES.filter(x => used.has(x)).map(ci => { const rows = parcs.map(pid => [pid, vgStatus(pid, ci)]);
+    return { ci, rows, worst: ["red", "orange", "noparam", "none", "green", "off"].find(k => rows.some(([, r]) => r.k === k)) || "none" }; });
+  return { rtOn, list: out };
+}
+// Pages secondaires du verger : chargement commun.
+function vgPage(view, title, body) {
+  VIEWS[view] = {
+    html() {
+      let h = topbar(title, "verger");
+      if (!canVerger()) return h + '<div class="note bad">Vous n\'avez pas accès au suivi du verger.</div>';
+      if (!S.vg || !S.vg.data) return h + '<div class="spin"></div>';
+      return h + body();
+    },
+    async after() {
+      if (!canVerger()) return;
+      const b = S.vg ? [S.vg.dataAt, S.vg.meteoAt, S.vg.meteoErr] : [];
+      try { await vgLoad(); } catch (e) { toast(e.message, "err", 5000); }
+      if (S.view === view && (b[0] !== S.vg.dataAt || b[1] !== S.vg.meteoAt || b[2] !== S.vg.meteoErr)) render();
+    }
+  };
+}
+const vgTile = (v, ic, t, sub, cls) => '<button class="big' + (cls ? " " + cls : "") + '" data-a="go" data-v="' + v + '"><span class="ic">' + ic + "</span>" + t + (sub ? '<span class="sub">' + sub + "</span>" : "") + "</button>";
 VIEWS.verger = {
   html() {
     let h = topbar(canAdmin() ? "Mon verger" : "Suivi du verger", "home");
@@ -2843,34 +2872,37 @@ VIEWS.verger = {
     h += "<h1>🌳 " + (canAdmin() ? "Mon verger" : "Suivi du verger") + "</h1>";
     if (!canAdmin()) h += '<div class="note info" style="font-size:14px">Consultation seule (' + esc((S.me.verger || []).join(", ")) + ") : les réglages et les saisies sont faits par " + esc(vgAdminName()) + ".</div>";
     if (!S.vg || !S.vg.data) return h + '<div class="spin"></div><p class="center muted">Chargement…</p>';
-    const c = vgCfg(), parcs = (c.parcelles || []).filter(id => S.parcelles[id]);
-    h += vgMeteoHtml();
+    const c = vgCfg(), parcs = (c.parcelles || []).filter(id => S.parcelles[id]), d = S.vg.data;
     if (!parcs.length) return h + (canAdmin() ? '<div class="note info">Choisissez d\'abord les parcelles de votre verger dans les réglages.</div><button class="btn pri full" data-a="go" data-v="vgset">⚙️ Réglages</button>' : '<div class="note info">Aucune parcelle de ces espèces n\'est suivie pour l\'instant.</div>');
-    // cibles suivies = celles des produits paramétrés + celles vues dans le registre
-    const d = S.vg.data, used = new Set();
-    for (const p of Object.values(d.params || {})) (p.cibles || []).forEach(x => used.add(x));
-    for (const l of d.registre || []) VG_CIBLES.forEach(x => { if (vgCovers(l, x)) used.add(x); });
-    const rtOn = c.rt && parcs.some(id => vgEsp(S.parcelles[id]) !== "prunier");
-    if (rtOn) used.add("Tavelure");
-    const cibles = VG_CIBLES.filter(x => used.has(x));
-    h += vgStadesHtml();
-    h += "<h2>Protection en cours</h2>";
-    if (rtOn) h += '<p class="muted" style="font-size:14px;margin-top:-6px">Variétés RT : tavelure suivie ' + (c.finPrimaires ? "jusqu'au " + fmtDate(c.finPrimaires) + " (fin des contaminations primaires)" : "normalement — indiquez la fin des contaminations primaires dans les réglages quand le BSV l'annonce") + ".</p>";
-    if (!cibles.length) h += '<div class="note info">Aucune cible suivie pour l\'instant. Renseignez les cibles, la persistance et le lessivage de vos produits (bouton ci-dessous), puis enregistrez vos traitements dans le registre.</div>';
-    for (const ci of cibles) {
-      const rows = parcs.map(pid => [pid, vgStatus(pid, ci)]);
-      const worst = ["red", "orange", "noparam", "none", "green", "off"].find(k => rows.some(([, r]) => r.k === k)) || "none";
-      h += '<div class="card" style="border-left:6px solid ' + VG_COL[worst] + '"><div class="row" style="justify-content:space-between"><b style="font-size:17px">' + esc(ci) + '</b><span class="badge" style="margin:0;background:' + VG_COL[worst] + ';color:#fff">' + VG_LBL[worst] + "</span></div>";
-      for (const [pid, r] of rows) h += '<div style="margin-top:8px;font-size:14px"><b>' + esc(S.parcelles[pid].nom) + "</b>" + (r.l ? ' · <span class="muted">' + esc(r.l.produitNom) + " le " + fmtDate(r.l.date) + "</span>" : "") +
-        '<br><span style="color:' + VG_COL[r.k] + '">● </span>' + esc(r.txt) + "</div>";
-      h += "</div>";
-    }
-    h += vgSemaineHtml() + vgProgHomeHtml();
-    if (canAdmin()) h += '<div class="grid2" style="margin-top:12px"><button class="big" data-a="go" data-v="vgprods"><span class="ic">🧪</span>Persistance et lessivage des produits</button><button class="big" data-a="go" data-v="vgset"><span class="ic">⚙️</span>Réglages</button></div>';
-    { const D = d.derogs || [], on = D.filter(x => vgDerogState(x) === "ok" || vgDerogState(x) === "soon").length, soon = D.filter(x => vgDerogState(x) === "soon").length;
-      h += '<button class="big' + (soon ? " blue" : "") + '" style="width:100%;margin-top:10px" data-a="go" data-v="vgderog"><span class="ic">📜</span><span>Dérogations 120 jours<span class="sub">' + on + " en vigueur" + (soon ? " · " + soon + " se termine(nt) sous 15 jours" : "") + "</span></span></button>"; }
-    h += '<p class="muted" style="font-size:13px">Aide à la décision : les seuils de lessivage et de persistance sont ceux que vous saisissez (étiquettes, fiches techniques, conseiller). La pluie vient d\'un modèle météo (Open-Meteo) au point choisi, pas d\'un pluviomètre : en cas d\'orage localisé, vérifiez sur place.</p>';
-    h += '<button class="btn full" data-a="vgRefresh">🔄 Actualiser la météo</button>';
+    // Cette semaine
+    if (S.vg.meteo && S.vg.meteo.hourly.wind_speed_10m) {
+      const L = vgSemaine(), now = vgNow();
+      const line = x => (x.t <= now ? "⚠️ " : "") + esc(x.esp) + " : " + (x.type === "renouv" ? "renouveler " + esc(x.cible) : x.type === "risque" ? "si pluie " + vgDayTxt(x.rainDay.day) + ", " + esc(x.it.produit) : esc(x.it.produit)) + " · " + (x.t <= now ? "maintenant" : vgDayTxt(x.t.slice(0, 10)));
+      h += '<button class="card" data-a="go" data-v="vgsemaine" style="display:block;width:100%;text-align:left;border:0;border-left:6px solid ' + (L.some(x => x.t <= now) ? "var(--bad)" : L.length ? "#e08a00" : "#2e7d32") + ';cursor:pointer;font:inherit;color:inherit">' +
+        '<div class="row" style="justify-content:space-between"><b style="font-size:17px">Cette semaine</b><span class="muted">détail ›</span></div>' +
+        (L.length ? L.slice(0, 3).map(x => '<div style="font-size:14px;margin-top:4px">' + line(x) + "</div>").join("") + (L.length > 3 ? '<div class="muted" style="font-size:13px">+ ' + (L.length - 3) + " autre(s)</div>" : "") : '<div style="font-size:14px;margin-top:4px">Aucun traitement probable dans les 7 jours.</div>') +
+        '<div style="display:flex;gap:3px;margin-top:8px">' + vgDays(8).map(x => '<div title="' + vgDayTxt(x.day) + '" style="flex:1;text-align:center;font-size:11px"><div style="height:6px;border-radius:3px;background:' + ({ ok: "#2e7d32", lim: "#e08a00", non: "#b33" })[x.k] + '"></div>' + vgDayTxt(x.day).split(" ")[1] + "</div>").join("") + "</div></button>";
+    } else h += '<div class="note warn">' + esc(S.vg.meteoErr || "Météo en cours de chargement…") + "</div>";
+    // Prochain traitement du programme
+    const P = d.programme || [];
+    const nx = P.map(it => [it, vgProgState(it)]).filter(([it, s]) => it.mode === "systematique" && (s.k === "avenir" || s.k === "encours")).sort((a, b) => (a[1].k === "encours" ? "0" : a[1].du) < (b[1].k === "encours" ? "0" : b[1].du) ? -1 : 1)[0];
+    if (nx) h += '<button class="card" data-a="go" data-v="vgprog" style="display:block;width:100%;text-align:left;border:0;border-left:6px solid var(--acc);cursor:pointer;font:inherit;color:inherit"><div class="muted" style="font-size:13px">Prochain traitement · ' + esc(nx[0].espece) + '</div><b style="font-size:16px">' + (nx[1].k === "encours" ? "En cours" : vgWhen(nx[0], nx[1])) + " : " + vgItemTxt(nx[0]) + '</b><br><small class="muted">Date à confirmer selon les conditions.</small></button>';
+    // Tuiles
+    const pr = vgProt(), nRed = pr.list.filter(x => x.worst === "red").length, nOr = pr.list.filter(x => x.worst === "orange").length;
+    const late = parcs.filter(id => { const a = vgStadeAge(id); return a == null || a > 7; }).length;
+    const r24 = vgRain(vgAddH(vgNow(), -24), vgNow()), n48 = vgRain(vgNow(), vgAddH(vgNow(), 48));
+    const B = S.vg.data.programme && S.vg.data.programme.length ? vgBesoins().filter(b => b.manque > 0).length : 0;
+    const D = d.derogs || [], don = D.filter(x => ["ok", "soon"].includes(vgDerogState(x))).length, dsoon = D.filter(x => vgDerogState(x) === "soon").length;
+    h += '<div class="grid2">' +
+      vgTile("vgprotect", "🛡️", "Protection", nRed ? nRed + " à renouveler" : nOr ? nOr + " à surveiller" : pr.list.length ? "à jour" : "aucune cible", nRed ? "alert" : "") +
+      vgTile("vgstades", "🌱", "Stades", late && canAdmin() ? late + " à saisir" : parcs.length + " parcelle(s)", late && canAdmin() ? "blue" : "") +
+      vgTile("vgmeteo", "🌧️", "Pluie", r24 == null ? "" : fmtN(r24) + " mm / 24 h · " + fmtN(n48 || 0) + " mm annoncés") +
+      vgTile("vgprog", "📅", "Programme", P.length ? P.length + " ligne(s)" : "à construire") +
+      vgTile("vgbesoins", "🧾", "Produits à prévoir", B ? B + " à compléter" : "", B ? "alert" : "") +
+      vgTile("vgderog", "📜", "Dérogations", don + " en vigueur" + (dsoon ? " · " + dsoon + " finit bientôt" : ""), dsoon ? "blue" : "") +
+      (canAdmin() ? vgTile("vgprods", "🧪", "Persistance et lessivage", "") + vgTile("vgset", "⚙️", "Réglages", "") : "") + "</div>";
+    h += '<button class="btn full" style="margin-top:10px" data-a="vgRefresh">🔄 Actualiser la météo</button>';
+    h += '<p class="muted" style="font-size:12px">Aide à la décision : pluie et vent d\'un modèle météo (Open-Meteo) au point du verger, seuils de persistance et de lessivage saisis par vous. Vérifiez sur place et sur l\'étiquette avant de décider.</p>';
     return h;
   },
   async after() {
@@ -2880,6 +2912,23 @@ VIEWS.verger = {
     if (S.view === "verger" && (b[0] !== S.vg.dataAt || b[1] !== S.vg.meteoAt || b[2] !== S.vg.meteoErr)) render();
   }
 };
+vgPage("vgsemaine", "Cette semaine", () => vgSemaineHtml() || '<div class="note warn">Météo indisponible.</div>');
+vgPage("vgmeteo", "Pluie et météo", () => vgMeteoHtml());
+vgPage("vgstades", "Stades", () => vgStadesHtml() || '<div class="note info">Aucune parcelle dans le verger.</div>');
+vgPage("vgprotect", "Protection en cours", () => {
+  const c = vgCfg(), pr = vgProt(); let h = "<h1>Protection en cours</h1>";
+  if (pr.rtOn) h += '<p class="muted" style="font-size:14px">Variétés RT : tavelure suivie ' + (c.finPrimaires ? "jusqu'au " + fmtDate(c.finPrimaires) + " (fin des contaminations primaires)" : "normalement" + (canAdmin() ? " — indiquez la fin des contaminations primaires dans les réglages quand le BSV l'annonce" : "")) + ".</p>";
+  if (!pr.list.length) return h + '<div class="note info">Aucune cible suivie pour l\'instant.' + (canAdmin() ? " Renseignez les cibles, la persistance et le lessivage de vos produits, puis enregistrez vos traitements dans le registre." : "") + "</div>";
+  for (const { ci, rows, worst } of pr.list) {
+    const cnt = {}; rows.forEach(([, r]) => cnt[r.k] = (cnt[r.k] || 0) + 1);
+    h += '<details class="card" style="border-left:6px solid ' + VG_COL[worst] + '"' + (worst === "red" || worst === "orange" ? " open" : "") + '><summary style="cursor:pointer;list-style:none"><div class="row" style="justify-content:space-between"><b style="font-size:17px">' + esc(ci) + '</b><span class="badge" style="margin:0;background:' + VG_COL[worst] + ';color:#fff">' + VG_LBL[worst] + '</span></div><div class="muted" style="font-size:13px">' +
+      Object.entries(cnt).map(([k, n]) => n + " " + VG_LBL[k].toLowerCase()).join(" · ") + " · toucher pour " + (worst === "red" || worst === "orange" ? "replier" : "voir les parcelles") + "</div></summary>";
+    for (const [pid, r] of rows) h += '<div style="margin-top:8px;font-size:14px"><b>' + esc(S.parcelles[pid].nom) + "</b>" + (r.l ? ' · <span class="muted">' + esc(r.l.produitNom) + " le " + fmtDate(r.l.date) + "</span>" : "") +
+      '<br><span style="color:' + VG_COL[r.k] + '">● </span>' + esc(r.txt) + "</div>";
+    h += "</details>";
+  }
+  return h;
+});
 VIEWS.vgset = {
   html() {
     let h = topbar("Réglages du verger", "verger");
@@ -3478,22 +3527,28 @@ function vgLastStade(pid) { return ((S.vg && S.vg.data && S.vg.data.stades) || [
 function vgStadeAge(pid) { const l = vgLastStade(pid); return l ? Math.floor((Date.parse(vgNow().slice(0, 10)) - Date.parse(l.date)) / 86400000) : null; }
 VIEWS.vgstade = {
   html() {
-    let h = topbar("Stades de la semaine", "verger");
+    let h = topbar("Stades de la semaine", "vgstades");
     if (!S.vg || !S.vg.data) { vgLoad().then(() => S.view === "vgstade" && render()).catch(e => toast(e.message, "err")); return h + '<div class="spin"></div>'; }
     const parcs = (vgCfg().parcelles || []).filter(id => S.parcelles[id]);
     const f = S.f; if (!f.sel) { f.sel = {}; for (const id of parcs) { const l = vgLastStade(id); if (l) f.sel[id] = vgBb(vgEsp(S.parcelles[id]), l.bbch); } f.date = f.date || vgNow().slice(0, 10); }
     h += "<h1>Stades BBCH</h1><p class=\"muted\">Touchez le stade observé pour chaque parcelle (le stade dominant de la parcelle). Le dernier stade saisi est présélectionné.</p>";
     h += '<label class="f">Date d\'observation</label><input class="in" type="date" id="vs_date" value="' + esc(f.date) + '">';
     if (!parcs.length) return h + '<div class="note warn">Choisissez d\'abord les parcelles de votre verger dans les réglages.</div>';
-    for (const id of parcs) {
-      const p = S.parcelles[id], esp = vgEsp(p), cur = f.sel[id], l = vgLastStade(id);
-      const sc = vgScale(esp), ci = Math.max(0, sc.findIndex(x => x[0] === cur));
-      h += '<div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><b>' + esc(p.nom) + '</b><small class="muted">' + esc(esp) + (l ? " · dernier : BBCH " + l.bbch + " le " + fmtDate(l.date) : "") + "</small></div>";
-      h += '<div style="display:flex;gap:8px;overflow-x:auto;padding:8px 2px 4px;scroll-snap-type:x mandatory" data-vsrow="' + esc(id) + '" data-ci="' + ci + '">' + sc.map(x =>
-        '<button class="btn" style="flex:none;width:104px;flex-direction:column;gap:4px;padding:6px;scroll-snap-align:start;white-space:normal;line-height:1.15;font-size:12px;' + (x[0] === cur ? "outline:3px solid var(--acc);background:#eaf3e2" : "") + '" data-a="vsPick" data-id="' + esc(id) + '" data-b="' + x[0] + '">' +
-        vgPicto(esp, x[0], 72) + "<b>" + String(x[0]).padStart(2, "0") + (x[1] ? " · " + x[1] : "") + "</b><span>" + esc(x[2]) + "</span></button>").join("") + "</div>";
-      if (cur != null) { const st = vgStage(esp, cur); h += '<p style="margin:4px 2px 0;font-size:14px"><b>' + esc(vgStageTxt(esp, cur)) + "</b>" + (st[3] ? " — " + esc(st[3]) : "") + "</p>"; }
-      h += "</div>";
+    const row = (key, esp, cur, act) => { const sc = vgScale(esp), ci = Math.max(0, sc.findIndex(x => x[0] === cur));
+      return '<div style="display:flex;gap:8px;overflow-x:auto;padding:8px 2px 4px;scroll-snap-type:x mandatory" data-vsrow="' + esc(key) + '" data-ci="' + ci + '">' + sc.map(x =>
+        '<button class="btn" style="flex:none;width:96px;flex-direction:column;gap:4px;padding:6px;scroll-snap-align:start;white-space:normal;line-height:1.15;font-size:12px;' + (x[0] === cur ? "outline:3px solid var(--acc);background:#eaf3e2" : "") + '" ' + act + ' data-b="' + x[0] + '">' +
+        vgPicto(esp, x[0], 64) + "<b>" + String(x[0]).padStart(2, "0") + (x[1] ? " · " + x[1] : "") + "</b><span>" + esc(x[2]) + "</span></button>").join("") + "</div>"; };
+    for (const esp of ["pommier", "poirier", "prunier"]) {
+      const L = parcs.filter(id => vgEsp(S.parcelles[id]) === esp); if (!L.length) continue;
+      const vals = [...new Set(L.map(id => f.sel[id]).filter(v => v != null))], same = vals.length === 1 && L.every(id => f.sel[id] != null) ? vals[0] : null;
+      h += '<div class="card"><b style="font-size:17px">' + esc(esp) + "</b> · " + L.length + ' parcelle(s)<div class="muted" style="font-size:13px">Même stade pour toutes les parcelles :</div>' + row("all:" + esp, esp, same, 'data-a="vsPickAll" data-esp="' + esp + '"');
+      if (same != null) { const st = vgStage(esp, same); h += '<p style="margin:4px 2px 0;font-size:14px"><b>' + esc(vgStageTxt(esp, same)) + "</b>" + (st[3] ? " — " + esc(st[3]) : "") + "</p>"; }
+      h += '<details style="margin-top:8px"' + (f.open && f.open[esp] ? " open" : "") + ' data-vsdet="' + esp + '"><summary class="muted" style="cursor:pointer">Parcelle par parcelle (' + L.map(id => esc(S.parcelles[id].nom) + " : " + (f.sel[id] != null ? String(f.sel[id]).padStart(2, "0") : "—")).join(", ") + ")</summary>";
+      for (const id of L) {
+        const p = S.parcelles[id], l = vgLastStade(id);
+        h += '<div style="margin-top:8px"><b>' + esc(p.nom) + '</b> <small class="muted">' + (l ? "dernier : BBCH " + vgBb(esp, l.bbch) + " le " + fmtDate(l.date) : "aucun stade") + "</small>" + row(id, esp, f.sel[id], 'data-a="vsPick" data-id="' + esc(id) + '"') + "</div>";
+      }
+      h += "</details></div>";
     }
     h += '<div style="margin-top:12px"><button class="btn pri full" data-a="vsSave">Enregistrer les stades</button></div>';
     h += '<p class="muted" style="font-size:13px;margin-top:10px">Pictogrammes simplifiés dessinés pour l\'appli. Planches de référence : <a href="' + BBCH_REF + '" target="_blank" rel="noopener">monographie BBCH en français (JKI, licence CC BY 4.0)</a>. Les lettres A, B, C… (Fleckinger) sont des équivalences approximatives.</p>';
@@ -3501,24 +3556,33 @@ VIEWS.vgstade = {
   },
   after() { document.querySelectorAll("[data-vsrow]").forEach(r => { const b = r.children[+r.dataset.ci]; if (b) r.scrollLeft = Math.max(0, b.offsetLeft - r.offsetLeft - 40); }); }
 };
+function vsKeep() { S.f.date = $("#vs_date").value || S.f.date; S.f.open = {}; document.querySelectorAll("[data-vsdet]").forEach(e => S.f.open[e.dataset.vsdet] = e.open); S.f.scroll = {}; document.querySelectorAll("[data-vsrow]").forEach(e => S.f.scroll[e.dataset.vsrow] = e.scrollLeft); }
+function vsRender() { const y = window.scrollY; render(); window.scrollTo(0, y); document.querySelectorAll("[data-vsrow]").forEach(e => { if (S.f.scroll && S.f.scroll[e.dataset.vsrow] != null) e.scrollLeft = S.f.scroll[e.dataset.vsrow]; }); }
 async function vsSave() {
   const f = S.f, date = $("#vs_date").value;
   if (!date) return toast("Indiquez la date.", "err");
   const items = Object.entries(f.sel || {}).filter(([id, b]) => b != null && S.parcelles[id]).map(([id, b]) => ({ parcelle_id: id, date, bbch: +b, note: "" }));
   if (!items.length) return toast("Choisissez au moins un stade.", "err");
   const r = await act("verger_stades_save", { p_items: items }, items.length + " stade(s) enregistré(s)");
-  if (r) { await vgLoad(true).catch(() => {}); go("verger"); }
+  if (r) { await vgLoad(true).catch(() => {}); go("vgstades"); }
 }
 function vgStadesHtml() {
   const parcs = (vgCfg().parcelles || []).filter(id => S.parcelles[id]);
   if (!parcs.length) return "";
   const late = parcs.filter(id => { const a = vgStadeAge(id); return a == null || a > 7; });
-  let h = '<h2>Stades</h2>';
+  let h = "<h1>Stades</h1>";
   if (late.length && canAdmin()) h += '<div class="note warn" style="font-size:15px">📅 ' + (late.length === parcs.length ? "Stades à saisir" : late.length + " parcelle(s) sans stade depuis plus de 7 jours") + " : faites le point de la semaine.</div>";
-  h += parcs.map(id => { const p = S.parcelles[id], esp = vgEsp(p), l = vgLastStade(id), a = vgStadeAge(id);
-    return '<div class="card" style="display:flex;gap:10px;align-items:center;padding:10px">' + (l ? vgPicto(esp, l.bbch, 56) : '<div style="width:56px;height:56px;border-radius:10px;background:#eee;display:flex;align-items:center;justify-content:center">?</div>') +
-      '<div style="flex:1"><b>' + esc(p.nom) + "</b><br>" + (l ? esc(vgStageTxt(esp, l.bbch)) + '<br><small class="muted">observé le ' + fmtDate(l.date) + (a > 7 ? ' · <b style="color:#d98a00">il y a ' + a + " j</b>" : "") + "</small>" : '<small class="muted">aucun stade saisi</small>') + "</div></div>"; }).join("");
-  if (canAdmin()) h += '<button class="btn pri full" data-a="go" data-v="vgstade">📅 Saisir les stades de la semaine</button>';
+  if (canAdmin()) h += '<button class="btn pri full" style="margin-bottom:10px" data-a="go" data-v="vgstade">📅 Saisir les stades de la semaine</button>';
+  for (const esp of ["pommier", "poirier", "prunier"]) {
+    const L = parcs.filter(id => vgEsp(S.parcelles[id]) === esp); if (!L.length) continue;
+    const st = vgCurStade(esp), nl = L.filter(id => late.includes(id)).length;
+    h += '<details class="card" style="padding:10px"><summary style="cursor:pointer;display:flex;gap:10px;align-items:center;list-style:none">' + (st != null ? vgPicto(esp, st, 48) : '<div style="width:48px;height:48px;border-radius:10px;background:#eee;display:flex;align-items:center;justify-content:center">?</div>') +
+      '<div style="flex:1"><b>' + esc(esp) + "</b> · " + L.length + " parcelle(s)<br><small class=\"muted\">" + (st != null ? "le plus avancé : " + esc(vgStageTxt(esp, st)) : "pas de stade récent") + (nl ? ' · <b style="color:#d98a00">' + nl + " à saisir</b>" : "") + "</small></div><span class=\"muted\">▾</span></summary>";
+    h += L.map(id => { const p = S.parcelles[id], l = vgLastStade(id), a = vgStadeAge(id);
+      return '<div style="display:flex;gap:10px;align-items:center;margin-top:8px">' + (l ? vgPicto(esp, l.bbch, 44) : '<div style="width:44px;height:44px;border-radius:8px;background:#eee;display:flex;align-items:center;justify-content:center">?</div>') +
+        '<div style="flex:1;font-size:14px"><b>' + esc(p.nom) + "</b><br>" + (l ? esc(vgStageTxt(esp, l.bbch)) + ' <small class="muted">· ' + fmtDate(l.date) + (a > 7 ? ' · <b style="color:#d98a00">il y a ' + a + " j</b>" : "") + "</small>" : '<small class="muted">aucun stade saisi</small>') + "</div></div>"; }).join("");
+    h += "</details>";
+  }
   return h;
 }
 /* ---- Cibles proposées à partir des usages E-Phy ---- */
@@ -3662,7 +3726,8 @@ const A = {
     if (pv && (!String(o.vha).trim() || (vs.length && !vs.includes(parseN(o.vha))))) o.vha = pv.volumeHa ? String(pv.volumeHa) : (vs.length === 1 ? String(vs[0]) : ""); render(); },
   delPulv: () => delPulv(),
   vgSaveCfg: () => vgSaveCfg(),
-  vsPick: d => { S.f.date = $("#vs_date").value || S.f.date; S.f.sel[d.id] = +d.b; const row = document.querySelector('[data-vsrow="' + d.id + '"]'); const sl = row ? row.scrollLeft : 0; render(); const r2 = document.querySelector('[data-vsrow="' + d.id + '"]'); if (r2) r2.scrollLeft = sl; },
+  vsPick: d => { vsKeep(); S.f.sel[d.id] = +d.b; vsRender(d.id); },
+  vsPickAll: d => { vsKeep(); for (const id of vgParcsEsp(d.esp)) S.f.sel[id] = +d.b; vsRender("all:" + d.esp); },
   vsSave: () => vsSave(),
   vgFillAll: () => vgFillAll(),
   vgFromEphy: () => { const x = S.f.x; x.persistance = $("#vp_per").value; x.lessivage = $("#vp_les").value; x.note = $("#vp_note").value; for (const c of vgEphyCibles(S.f.pid)) if (!x.cibles.includes(c)) x.cibles.push(c); render(); toast("Cibles reprises : pensez à enregistrer."); },
