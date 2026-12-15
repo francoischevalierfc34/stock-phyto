@@ -237,6 +237,8 @@ const ROLE = { decideur: "Décideur", applicateur: "Applicateur" };
 const isDec = () => S.me && S.me.role === "decideur";
 const meDoc = () => S.me;
 const canAdmin = () => !!(S.me && S.me.isAdmin);
+const canVerger = () => canAdmin() || !!(S.me && (S.me.verger || []).length);
+const VG_ESP = ["pommier", "poirier", "prunier"];
 
 /* ===================== Données ===================== */
 function stocks() { const m = {}; for (const [id, p] of Object.entries(S.produits)) m[id] = +p.stock || 0; return m; }
@@ -705,7 +707,7 @@ VIEWS.home = {
         '<button class="big" data-a="go" data-v="ephy"><span class="ic">📚</span>Données E-Phy</button>' +
         '<button class="big" data-a="go" data-v="registre"><span class="ic">📒</span>Registre phyto</button>' +
         '<button class="big" data-a="go" data-v="ents"><span class="ic">🏢</span>Exploitations</button>' +
-        "</div>" + (canAdmin() ? '<button class="big" style="margin-top:10px;border:2px solid var(--acc)" data-a="go" data-v="verger"><span class="ic">🌳</span><span>Mon verger<span class="sub">Stades, pluie, renouvellements · visible par vous seul</span></span></button>' : "") +
+        "</div>" + (canVerger() ? '<button class="big" style="margin-top:10px;border:2px solid var(--acc)" data-a="go" data-v="verger"><span class="ic">🌳</span><span>' + (canAdmin() ? "Mon verger" : "Suivi du verger") + '<span class="sub">' + (canAdmin() ? "Stades, pluie, renouvellements, conseil" : "Consultation : " + esc((S.me.verger || []).join(", "))) + '</span></span></button>' : "") +
         '<button class="big" style="margin-top:10px" data-a="go" data-v="print"><span class="ic">🖨️</span><span>Imprimer l\'état du stock<span class="sub">Stock, statuts E-Phy, personnes et n° Certiphyto</span></span></button>';
     } else {
       for (const [id, d] of Object.entries(S.demandes || {}).filter(([, d]) => d.statut === "ouverte" && d.userId === S.me.id)) {
@@ -719,6 +721,7 @@ VIEWS.home = {
       h += '<div class="grid2"><button class="big" data-a="go" data-v="stock"><span class="ic">📦</span>Voir le stock</button>' +
         '<button class="big" data-a="go" data-v="mes"><span class="ic">🕘</span>Mes saisies</button></div>' +
         '<button class="big" data-a="go" data-v="trt"><span class="ic">🚜</span><span>Mes traitements</span></button>';
+      if (canVerger()) h += '<button class="big" style="margin-top:10px;border:2px solid var(--acc)" data-a="go" data-v="verger"><span class="ic">🌳</span><span>Suivi du verger<span class="sub">Consultation : ' + esc((S.me.verger || []).join(", ")) + "</span></span></button>";
     }
     if (canAdmin()) h += '<div class="foot"><button class="btn" data-a="go" data-v="users">⚙️ Gérer les utilisateurs</button></div>';
     h += '<div class="foot"><button class="btn ghost" data-a="logout">Changer d\'utilisateur</button></div>';
@@ -2717,6 +2720,11 @@ VIEWS.useredit = {
     h += '<p class="muted" style="font-size:13px">' + (r === "decideur" ? "Décideur : réceptions, sorties, commandes, alertes, corrections, historique." : "Applicateur : sorties de produit et consultation du stock.") + "</p>";
     h += '<label class="f">N° de certificat Certiphyto</label><input class="in" id="u_cert" value="' + esc(u.certiphyto || "") + '">';
     h += '<label class="f">Code ' + (id ? "<small>(laisser vide pour ne pas changer)</small>" : "<small>(4 à 6 chiffres)</small>") + '</label><input class="in" id="u_code" inputmode="numeric" maxlength="6" autocomplete="off">';
+    if (id && !u.isAdmin) {
+      if (!S.f.vga) { const pt = (S.vg && S.vg.data && S.vg.data.partages) || null; S.f.vga = pt ? [...(pt[id] || [])] : null; if (!pt) vgLoad().then(() => { if (S.view === "useredit" && !S.f.vga) render(); }).catch(() => {}); }
+      h += '<label class="f">Suivi du verger <small>(consultation seule : stades, pluie, protection, conseil)</small></label>';
+      h += S.f.vga ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' + VG_ESP.map(c => '<button class="btn sm' + (S.f.vga.includes(c) ? " pri" : "") + '" data-a="uVga" data-c="' + c + '">' + (S.f.vga.includes(c) ? "✓ " : "") + c + "</button>").join("") + '</div><p class="muted" style="font-size:13px">' + (S.f.vga.length ? "Voit les parcelles de " + esc(S.f.vga.join(", ")) + " du verger, sans pouvoir rien modifier." : "Aucun accès au suivi du verger.") + "</p>" : '<div class="spin"></div>';
+    }
     if (id) h += '<label class="tog"><span><b>Compte actif</b><br><small class="muted">Désactiver empêche la connexion, l\'historique est conservé</small></span><input type="checkbox" id="u_act" ' + (u.actif !== false ? "checked" : "") + "></label>";
     h += '<div style="margin-top:16px"><button class="btn pri full" data-a="saveUser">Enregistrer</button></div>';
     if (id && id !== S.me.id) h += '<div class="foot"><button class="btn ghost" style="color:var(--bad)" data-a="delUser">🗑 Supprimer ce compte</button><p class="muted" style="font-size:13px">L\'historique (sorties, inventaires, registre) reste lisible : le prénom et le n° Certiphyto y sont recopiés sur chaque ligne.</p></div>';
@@ -2731,6 +2739,13 @@ async function saveUser() {
   if ((isNew || code) && !/^\d{4,6}$/.test(code)) return toast("Le code doit faire 4 à 6 chiffres.", "err");
   const ok = await act("save_user", { p_id: S.f.uid || null, p_prenom: prenom, p_role: $("#u_role .on").dataset.r, p_certiphyto: cert, p_code: code || null, p_actif: isNew ? true : $("#u_act").checked },
     isNew ? "Utilisateur créé : " + prenom : "Enregistré");
+  if (ok && S.f.uid && S.f.vga && !(S.users[S.f.uid] || {}).isAdmin) {
+    const before = ((S.vg && S.vg.data && S.vg.data.partages) || {})[S.f.uid] || [];
+    if ([...before].sort().join() !== [...S.f.vga].sort().join()) {
+      try { await api("verger_acces_save", { p_token: S.token, p_user_id: S.f.uid, p_cultures: S.f.vga }); await vgLoad(true); toast("Droits sur le verger mis à jour"); }
+      catch (e) { return toast(e.message, "err", 6000); }
+    }
+  }
   if (ok) go("users");
 }
 
@@ -2823,22 +2838,24 @@ function vgMeteoHtml() {
 }
 VIEWS.verger = {
   html() {
-    let h = topbar("Mon verger", "home");
-    if (!canAdmin()) return h + '<div class="note bad">Espace réservé à l\'administrateur.</div>';
-    h += "<h1>🌳 Mon verger</h1>";
+    let h = topbar(canAdmin() ? "Mon verger" : "Suivi du verger", "home");
+    if (!canVerger()) return h + '<div class="note bad">Vous n\'avez pas accès au suivi du verger.</div>';
+    h += "<h1>🌳 " + (canAdmin() ? "Mon verger" : "Suivi du verger") + "</h1>";
+    if (!canAdmin()) h += '<div class="note info" style="font-size:14px">Consultation seule (' + esc((S.me.verger || []).join(", ")) + ") : les réglages et les saisies sont faits par " + esc(vgAdminName()) + ".</div>";
     if (!S.vg || !S.vg.data) return h + '<div class="spin"></div><p class="center muted">Chargement…</p>';
     const c = vgCfg(), parcs = (c.parcelles || []).filter(id => S.parcelles[id]);
     h += vgMeteoHtml();
-    if (!parcs.length) return h + '<div class="note info">Choisissez d\'abord les parcelles de votre verger dans les réglages.</div><button class="btn pri full" data-a="go" data-v="vgset">⚙️ Réglages</button>';
+    if (!parcs.length) return h + (canAdmin() ? '<div class="note info">Choisissez d\'abord les parcelles de votre verger dans les réglages.</div><button class="btn pri full" data-a="go" data-v="vgset">⚙️ Réglages</button>' : '<div class="note info">Aucune parcelle de ces espèces n\'est suivie pour l\'instant.</div>');
     // cibles suivies = celles des produits paramétrés + celles vues dans le registre
     const d = S.vg.data, used = new Set();
     for (const p of Object.values(d.params || {})) (p.cibles || []).forEach(x => used.add(x));
     for (const l of d.registre || []) VG_CIBLES.forEach(x => { if (vgCovers(l, x)) used.add(x); });
-    if (c.rt) used.add("Tavelure");
+    const rtOn = c.rt && parcs.some(id => vgEsp(S.parcelles[id]) !== "prunier");
+    if (rtOn) used.add("Tavelure");
     const cibles = VG_CIBLES.filter(x => used.has(x));
     h += vgStadesHtml();
     h += "<h2>Protection en cours</h2>";
-    if (c.rt) h += '<p class="muted" style="font-size:14px;margin-top:-6px">Variétés RT : tavelure suivie ' + (c.finPrimaires ? "jusqu'au " + fmtDate(c.finPrimaires) + " (fin des contaminations primaires)" : "normalement — indiquez la fin des contaminations primaires dans les réglages quand le BSV l'annonce") + ".</p>";
+    if (rtOn) h += '<p class="muted" style="font-size:14px;margin-top:-6px">Variétés RT : tavelure suivie ' + (c.finPrimaires ? "jusqu'au " + fmtDate(c.finPrimaires) + " (fin des contaminations primaires)" : "normalement — indiquez la fin des contaminations primaires dans les réglages quand le BSV l'annonce") + ".</p>";
     if (!cibles.length) h += '<div class="note info">Aucune cible suivie pour l\'instant. Renseignez les cibles, la persistance et le lessivage de vos produits (bouton ci-dessous), puis enregistrez vos traitements dans le registre.</div>';
     for (const ci of cibles) {
       const rows = parcs.map(pid => [pid, vgStatus(pid, ci)]);
@@ -2849,7 +2866,7 @@ VIEWS.verger = {
       h += "</div>";
     }
     h += "<h2>Programme de traitements</h2><div class=\"note info\">En préparation : il sera construit à partir du calendrier SudArbo (produits, doses et stades pour pommier, poirier, prunier).</div>";
-    h += '<div class="grid2" style="margin-top:12px"><button class="big" data-a="go" data-v="vgprods"><span class="ic">🧪</span>Persistance et lessivage des produits</button><button class="big" data-a="go" data-v="vgset"><span class="ic">⚙️</span>Réglages</button></div>';
+    if (canAdmin()) h += '<div class="grid2" style="margin-top:12px"><button class="big" data-a="go" data-v="vgprods"><span class="ic">🧪</span>Persistance et lessivage des produits</button><button class="big" data-a="go" data-v="vgset"><span class="ic">⚙️</span>Réglages</button></div>';
     { const D = d.derogs || [], on = D.filter(x => vgDerogState(x) === "ok" || vgDerogState(x) === "soon").length, soon = D.filter(x => vgDerogState(x) === "soon").length;
       h += '<button class="big' + (soon ? " blue" : "") + '" style="width:100%;margin-top:10px" data-a="go" data-v="vgderog"><span class="ic">📜</span><span>Dérogations 120 jours<span class="sub">' + on + " en vigueur" + (soon ? " · " + soon + " se termine(nt) sous 15 jours" : "") + "</span></span></button>"; }
     h += '<p class="muted" style="font-size:13px">Aide à la décision : les seuils de lessivage et de persistance sont ceux que vous saisissez (étiquettes, fiches techniques, conseiller). La pluie vient d\'un modèle météo (Open-Meteo) au point choisi, pas d\'un pluviomètre : en cas d\'orage localisé, vérifiez sur place.</p>';
@@ -2857,7 +2874,7 @@ VIEWS.verger = {
     return h;
   },
   async after() {
-    if (!canAdmin()) return;
+    if (!canVerger()) return;
     const b = S.vg ? [S.vg.dataAt, S.vg.meteoAt, S.vg.meteoErr] : [];
     try { await vgLoad(); } catch (e) { toast(e.message, "err", 5000); }
     if (S.view === "verger" && (b[0] !== S.vg.dataAt || b[1] !== S.vg.meteoAt || b[2] !== S.vg.meteoErr)) render();
@@ -2921,6 +2938,7 @@ VIEWS.vgprod = {
     return h;
   }
 };
+function vgAdminName() { const a = Object.values(S.users || {}).find(u => u.isAdmin); return a ? a.prenom : "l'administrateur"; }
 /* ---- Dérogations (AMM 120 jours) : l'OAD ne propose un produit « sous réserve de dérogation » que si une dérogation valide est enregistrée ici ---- */
 const VG_DCULT = ["pommier", "poirier", "prunier", "fruits à pépins", "fruits à noyau"];
 function vgCultOf(c) { const n = vgNorm(c); return /pomm/.test(n) ? "pommier" : /poir/.test(n) ? "poirier" : /prun/.test(n) ? "prunier" : ""; }
@@ -2942,7 +2960,7 @@ function vgDerogCard(x) {
     (x.dose ? " · " + esc(x.dose) : "") + (x.nbMax ? " · " + x.nbMax + " appl. maxi" : "") + (x.bbchMin != null || x.bbchMax != null ? " · BBCH " + (x.bbchMin ?? "?") + "–" + (x.bbchMax ?? "?") : "") + (x.dar ? " · DAR " + esc(x.dar) : "") + "</div>" +
     (x.note ? '<div class="muted" style="font-size:13px">' + esc(x.note) + "</div>" : "") +
     (x.source ? '<div style="font-size:13px"><a href="' + esc(/^https?:\/\//.test(x.source) ? x.source : "#") + '" target="_blank" rel="noopener">Décision / source</a></div>' : "") +
-    '<div class="row" style="margin-top:6px"><button class="btn sm" data-a="go" data-v="vgderogedit:' + esc(x.id) + '">✏️ Modifier</button><button class="btn sm bad" data-a="vgDerogDel" data-id="' + esc(x.id) + '">Supprimer</button></div></div>';
+    (!canAdmin() ? "" : '<div class="row" style="margin-top:6px"><button class="btn sm" data-a="go" data-v="vgderogedit:' + esc(x.id) + '">✏️ Modifier</button><button class="btn sm bad" data-a="vgDerogDel" data-id="' + esc(x.id) + '">Supprimer</button></div>') + "</div>";
 }
 VIEWS.vgderog = {
   html() {
@@ -2950,7 +2968,7 @@ VIEWS.vgderog = {
     if (!S.vg || !S.vg.data) { vgLoad().then(() => S.view === "vgderog" && render()).catch(e => toast(e.message, "err")); return h + '<div class="spin"></div>'; }
     const L = (S.vg.data.derogs || []).slice().sort((a, b) => ({ soon: 0, ok: 1, fut: 2, exp: 3 })[vgDerogState(a)] - ({ soon: 0, ok: 1, fut: 2, exp: 3 })[vgDerogState(b)] || (a.fin < b.fin ? -1 : 1));
     h += "<h1>Dérogations 120 jours</h1><p class=\"muted\">Le conseil ne propose un produit noté « sous réserve de dérogation » que si une dérogation en vigueur est enregistrée ici pour la culture, la date (et la cible ou le stade s'ils sont indiqués).</p>";
-    h += '<div class="grid2"><button class="big" data-a="go" data-v="vgderogedit"><span class="ic">➕</span>Ajouter</button><button class="big" data-a="go" data-v="vgderogimp"><span class="ic">📋</span>Coller la veille</button></div>';
+    if (canAdmin()) h += '<div class="grid2"><button class="big" data-a="go" data-v="vgderogedit"><span class="ic">➕</span>Ajouter</button><button class="big" data-a="go" data-v="vgderogimp"><span class="ic">📋</span>Coller la veille</button></div>';
     if (!L.length) h += '<div class="note info">Aucune dérogation enregistrée.</div>';
     h += L.map(vgDerogCard).join("");
     return h;
@@ -3169,11 +3187,11 @@ function vgStadesHtml() {
   if (!parcs.length) return "";
   const late = parcs.filter(id => { const a = vgStadeAge(id); return a == null || a > 7; });
   let h = '<h2>Stades</h2>';
-  if (late.length) h += '<div class="note warn" style="font-size:15px">📅 ' + (late.length === parcs.length ? "Stades à saisir" : late.length + " parcelle(s) sans stade depuis plus de 7 jours") + " : faites le point de la semaine.</div>";
+  if (late.length && canAdmin()) h += '<div class="note warn" style="font-size:15px">📅 ' + (late.length === parcs.length ? "Stades à saisir" : late.length + " parcelle(s) sans stade depuis plus de 7 jours") + " : faites le point de la semaine.</div>";
   h += parcs.map(id => { const p = S.parcelles[id], esp = vgEsp(p), l = vgLastStade(id), a = vgStadeAge(id);
     return '<div class="card" style="display:flex;gap:10px;align-items:center;padding:10px">' + (l ? vgPicto(esp, l.bbch, 56) : '<div style="width:56px;height:56px;border-radius:10px;background:#eee;display:flex;align-items:center;justify-content:center">?</div>') +
       '<div style="flex:1"><b>' + esc(p.nom) + "</b><br>" + (l ? esc(vgStageTxt(esp, l.bbch)) + '<br><small class="muted">observé le ' + fmtDate(l.date) + (a > 7 ? ' · <b style="color:#d98a00">il y a ' + a + " j</b>" : "") + "</small>" : '<small class="muted">aucun stade saisi</small>') + "</div></div>"; }).join("");
-  h += '<button class="btn pri full" data-a="go" data-v="vgstade">📅 Saisir les stades de la semaine</button>';
+  if (canAdmin()) h += '<button class="btn pri full" data-a="go" data-v="vgstade">📅 Saisir les stades de la semaine</button>';
   return h;
 }
 /* ---- Cibles proposées à partir des usages E-Phy ---- */
@@ -3323,6 +3341,7 @@ const A = {
   vgFromEphy: () => { const x = S.f.x; x.persistance = $("#vp_per").value; x.lessivage = $("#vp_les").value; x.note = $("#vp_note").value; for (const c of vgEphyCibles(S.f.pid)) if (!x.cibles.includes(c)) x.cibles.push(c); render(); toast("Cibles reprises : pensez à enregistrer."); },
   vgSaveParam: () => vgSaveParam(),
   vgDerogSave: () => vgDerogSave(),
+  uVga: d => { const v = S.f.vga, i = v.indexOf(d.c); i >= 0 ? v.splice(i, 1) : v.push(d.c); const a = $("#u_act"), k = { pre: $("#u_pre").value, cert: $("#u_cert").value, code: $("#u_code").value, act: a ? a.checked : true }; render(); $("#u_pre").value = k.pre; $("#u_cert").value = k.cert; $("#u_code").value = k.code; if ($("#u_act")) $("#u_act").checked = k.act; },
   vgDerogImport: () => vgDerogImport(),
   vgDerogDel: d => vgDerogDel(d.id),
   vgCible: d => { const x = S.f.x; x.persistance = $("#vp_per").value; x.lessivage = $("#vp_les").value; x.note = $("#vp_note").value; const i = x.cibles.indexOf(d.c); if (i >= 0) x.cibles.splice(i, 1); else x.cibles.push(d.c); render(); },
