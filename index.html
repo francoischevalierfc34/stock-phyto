@@ -2850,6 +2850,8 @@ VIEWS.verger = {
     }
     h += "<h2>Programme de traitements</h2><div class=\"note info\">En préparation : il sera construit à partir du calendrier SudArbo (produits, doses et stades pour pommier, poirier, prunier).</div>";
     h += '<div class="grid2" style="margin-top:12px"><button class="big" data-a="go" data-v="vgprods"><span class="ic">🧪</span>Persistance et lessivage des produits</button><button class="big" data-a="go" data-v="vgset"><span class="ic">⚙️</span>Réglages</button></div>';
+    { const D = d.derogs || [], on = D.filter(x => vgDerogState(x) === "ok" || vgDerogState(x) === "soon").length, soon = D.filter(x => vgDerogState(x) === "soon").length;
+      h += '<button class="big' + (soon ? " blue" : "") + '" style="width:100%;margin-top:10px" data-a="go" data-v="vgderog"><span class="ic">📜</span><span>Dérogations 120 jours<span class="sub">' + on + " en vigueur" + (soon ? " · " + soon + " se termine(nt) sous 15 jours" : "") + "</span></span></button>"; }
     h += '<p class="muted" style="font-size:13px">Aide à la décision : les seuils de lessivage et de persistance sont ceux que vous saisissez (étiquettes, fiches techniques, conseiller). La pluie vient d\'un modèle météo (Open-Meteo) au point choisi, pas d\'un pluviomètre : en cas d\'orage localisé, vérifiez sur place.</p>';
     h += '<button class="btn full" data-a="vgRefresh">🔄 Actualiser la météo</button>';
     return h;
@@ -2919,6 +2921,97 @@ VIEWS.vgprod = {
     return h;
   }
 };
+/* ---- Dérogations (AMM 120 jours) : l'OAD ne propose un produit « sous réserve de dérogation » que si une dérogation valide est enregistrée ici ---- */
+const VG_DCULT = ["pommier", "poirier", "prunier", "fruits à pépins", "fruits à noyau"];
+function vgCultOf(c) { const n = vgNorm(c); return /pomm/.test(n) ? "pommier" : /poir/.test(n) ? "poirier" : /prun/.test(n) ? "prunier" : ""; }
+function vgDerogCovers(dc, culture) { const c = vgCultOf(culture) || vgNorm(culture); return dc === c || (dc === "fruits à pépins" && /pommier|poirier/.test(c)) || (dc === "fruits à noyau" && c === "prunier"); }
+// Dérogations valides à la date donnée pour un produit (nom ou id) et une culture. Facultatif : cible, stade BBCH.
+function vgDerogFor(produit, culture, date, cible, bbch) {
+  const d = date || today(), n = vgNorm(produit);
+  return ((S.vg && S.vg.data && S.vg.data.derogs) || []).filter(x =>
+    (x.produitId === produit || vgNorm(x.produit) === n || vgNorm(x.produit).split(/\s*[|/,]\s*/).includes(n)) && vgDerogCovers(x.culture, culture) &&
+    x.debut <= d && x.fin >= d && (!cible || !x.cible || vgNorm(x.cible).includes(vgNorm(cible)) || vgNorm(cible).includes(vgNorm(x.cible))) &&
+    (bbch == null || ((x.bbchMin == null || bbch >= x.bbchMin) && (x.bbchMax == null || bbch <= x.bbchMax))));
+}
+function vgDerogState(x) { const t = today(); return x.fin < t ? "exp" : x.debut > t ? "fut" : daysUntil(x.fin) <= 15 ? "soon" : "ok"; }
+const VG_DST = { ok: ["#2e7d32", "En vigueur"], soon: ["#e08a00", "Se termine bientôt"], fut: ["#1565c0", "À venir"], exp: ["#888", "Terminée"] };
+function vgDerogCard(x) {
+  const [col, lbl] = VG_DST[vgDerogState(x)];
+  return '<div class="card" style="border-left:6px solid ' + col + '"><div class="row" style="justify-content:space-between"><b>' + esc(x.produit) + '</b><span class="badge" style="margin:0;background:' + col + ';color:#fff">' + lbl + "</span></div>" +
+    '<div style="font-size:14px;margin-top:4px">' + esc(x.culture) + (x.cible ? " · " + esc(x.cible) : "") + "<br>Du " + fmtDate(x.debut) + " au " + fmtDate(x.fin) +
+    (x.dose ? " · " + esc(x.dose) : "") + (x.nbMax ? " · " + x.nbMax + " appl. maxi" : "") + (x.bbchMin != null || x.bbchMax != null ? " · BBCH " + (x.bbchMin ?? "?") + "–" + (x.bbchMax ?? "?") : "") + (x.dar ? " · DAR " + esc(x.dar) : "") + "</div>" +
+    (x.note ? '<div class="muted" style="font-size:13px">' + esc(x.note) + "</div>" : "") +
+    (x.source ? '<div style="font-size:13px"><a href="' + esc(/^https?:\/\//.test(x.source) ? x.source : "#") + '" target="_blank" rel="noopener">Décision / source</a></div>' : "") +
+    '<div class="row" style="margin-top:6px"><button class="btn sm" data-a="go" data-v="vgderogedit:' + esc(x.id) + '">✏️ Modifier</button><button class="btn sm bad" data-a="vgDerogDel" data-id="' + esc(x.id) + '">Supprimer</button></div></div>';
+}
+VIEWS.vgderog = {
+  html() {
+    let h = topbar("Dérogations", "verger");
+    if (!S.vg || !S.vg.data) { vgLoad().then(() => S.view === "vgderog" && render()).catch(e => toast(e.message, "err")); return h + '<div class="spin"></div>'; }
+    const L = (S.vg.data.derogs || []).slice().sort((a, b) => ({ soon: 0, ok: 1, fut: 2, exp: 3 })[vgDerogState(a)] - ({ soon: 0, ok: 1, fut: 2, exp: 3 })[vgDerogState(b)] || (a.fin < b.fin ? -1 : 1));
+    h += "<h1>Dérogations 120 jours</h1><p class=\"muted\">Le conseil ne propose un produit noté « sous réserve de dérogation » que si une dérogation en vigueur est enregistrée ici pour la culture, la date (et la cible ou le stade s'ils sont indiqués).</p>";
+    h += '<div class="grid2"><button class="big" data-a="go" data-v="vgderogedit"><span class="ic">➕</span>Ajouter</button><button class="big" data-a="go" data-v="vgderogimp"><span class="ic">📋</span>Coller la veille</button></div>';
+    if (!L.length) h += '<div class="note info">Aucune dérogation enregistrée.</div>';
+    h += L.map(vgDerogCard).join("");
+    return h;
+  }
+};
+VIEWS.vgderogedit = {
+  html() {
+    const x = S.f.x || (S.f.x = { ...(((S.vg && S.vg.data && S.vg.data.derogs) || []).find(d => d.id === S.f.pid) || { culture: "pommier", debut: today() }) });
+    let h = topbar(S.f.pid ? "Modifier la dérogation" : "Nouvelle dérogation", "vgderog");
+    const names = activeProducts().map(([, p]) => p.nom).sort();
+    h += '<label class="f">Produit</label><input class="in" id="vd_prod" list="vd_pl" value="' + esc(x.produit || "") + '"><datalist id="vd_pl">' + names.map(n => '<option value="' + esc(n) + '">').join("") + "</datalist>";
+    h += '<label class="f">Culture</label><select class="in" id="vd_cult">' + VG_DCULT.map(c => '<option' + (c === x.culture ? " selected" : "") + ">" + c + "</option>").join("") + "</select>";
+    h += '<label class="f">Cible <small>(laisser vide si toutes)</small></label><input class="in" id="vd_cible" value="' + esc(x.cible || "") + '" placeholder="ex. Monilia, Carpocapse des prunes">';
+    h += '<div class="row"><div><label class="f">Début</label><input class="in" type="date" id="vd_deb" value="' + esc(x.debut || "") + '"></div><div><label class="f">Fin</label><input class="in" type="date" id="vd_fin" value="' + esc(x.fin || "") + '"></div></div>';
+    h += '<div class="row"><div><label class="f">Dose maxi</label><input class="in" id="vd_dose" value="' + esc(x.dose || "") + '" placeholder="ex. 12 L/ha"></div><div><label class="f">Nb appl. maxi</label><input class="in" id="vd_nb" inputmode="numeric" value="' + esc(x.nbMax ?? "") + '"></div></div>';
+    h += '<div class="row"><div><label class="f">BBCH mini</label><input class="in" id="vd_b1" inputmode="numeric" value="' + esc(x.bbchMin ?? "") + '"></div><div><label class="f">BBCH maxi</label><input class="in" id="vd_b2" inputmode="numeric" value="' + esc(x.bbchMax ?? "") + '"></div><div><label class="f">DAR</label><input class="in" id="vd_dar" value="' + esc(x.dar || "") + '" placeholder="ex. 30 j"></div></div>';
+    h += '<label class="f">Lien vers la décision</label><input class="in" id="vd_src" value="' + esc(x.source || "") + '" placeholder="https://agriculture.gouv.fr/…">';
+    h += '<label class="f">Note</label><input class="in" id="vd_note" value="' + esc(x.note || "") + '">';
+    h += '<div style="margin-top:14px"><button class="btn pri full" data-a="vgDerogSave">Enregistrer</button></div>';
+    return h;
+  }
+};
+VIEWS.vgderogimp = {
+  html() {
+    let h = topbar("Coller la veille", "vgderog");
+    h += "<h1>Importer depuis la veille</h1><p class=\"muted\">Collez le bloc « À importer dans l'appli » du compte rendu de veille du lundi. Les dérogations déjà connues sont mises à jour, pas dupliquées.</p>";
+    h += '<textarea class="in" id="vd_txt" rows="10" style="font-family:monospace;font-size:13px" placeholder="[{&quot;produit&quot;: &quot;CURATIO&quot;, &quot;culture&quot;: &quot;prunier&quot;, …}]">' + esc(S.f.txt || "") + "</textarea>";
+    h += '<div style="margin-top:12px"><button class="btn pri full" data-a="vgDerogImport">Importer</button></div>';
+    return h;
+  }
+};
+function vgDerogParse(txt) {
+  const t = String(txt || ""), i = t.indexOf("["), j = t.lastIndexOf("]");
+  if (i < 0 || j < i) throw new Error("Aucune liste trouvée : collez le bloc qui commence par [ et finit par ].");
+  let a; try { a = JSON.parse(t.slice(i, j + 1)); } catch (e) { throw new Error("Bloc illisible : vérifiez qu'il a été copié en entier."); }
+  if (!Array.isArray(a) || !a.length) throw new Error("La liste est vide.");
+  const num = v => v === "" || v == null ? null : parseInt(v, 10);
+  return a.map(x => ({ produit: String(x.produit || "").trim(), culture: String(x.culture || "").trim().toLowerCase(), cible: x.cible || "", dose: x.dose || "",
+    nb_max: num(x.nb_max ?? x.nbMax), bbch_min: num(x.bbch_min ?? x.bbchMin), bbch_max: num(x.bbch_max ?? x.bbchMax), dar: x.dar || "",
+    debut: x.debut, fin: x.fin, source: x.source || "", note: x.note || "" }));
+}
+async function vgDerogImport() {
+  const txt = $("#vd_txt").value; S.f.txt = txt;
+  let items; try { items = vgDerogParse(txt); } catch (e) { return toast(e.message, "err", 6000); }
+  const r = await act("verger_derog_save", { p_items: items }, items.length + " dérogation(s) importée(s)");
+  if (r) { await vgLoad(true).catch(() => {}); go("vgderog"); }
+}
+async function vgDerogSave() {
+  const v = id => $(id).value.trim(), num = id => v(id) === "" ? null : parseInt(v(id), 10);
+  const it = { id: S.f.pid || null, produit: v("#vd_prod"), culture: v("#vd_cult"), cible: v("#vd_cible"), dose: v("#vd_dose"), nb_max: num("#vd_nb"),
+    bbch_min: num("#vd_b1"), bbch_max: num("#vd_b2"), dar: v("#vd_dar"), debut: v("#vd_deb"), fin: v("#vd_fin"), source: v("#vd_src"), note: v("#vd_note") };
+  if (!it.produit) return toast("Indiquez le produit.", "err");
+  if (!it.debut || !it.fin) return toast("Indiquez les dates de début et de fin.", "err");
+  const r = await act("verger_derog_save", { p_items: [it] }, "Dérogation enregistrée");
+  if (r) { await vgLoad(true).catch(() => {}); go("vgderog"); }
+}
+async function vgDerogDel(id) {
+  if (!(await confirmBox("Supprimer la dérogation ?", "Le conseil ne pourra plus proposer ce produit au titre de cette dérogation.", "Supprimer", true))) return;
+  const r = await act("verger_derog_delete", { p_id: id }, "Dérogation supprimée");
+  if (r) { await vgLoad(true).catch(() => {}); render(); }
+}
 /* ---- Stades phénologiques BBCH (Meier et al., JKI) ----
    Les lettres Fleckinger (A, B, C…) sont des correspondances usuelles et approximatives. */
 const BBCH_POME = [
@@ -3229,6 +3322,9 @@ const A = {
   vgFillAll: () => vgFillAll(),
   vgFromEphy: () => { const x = S.f.x; x.persistance = $("#vp_per").value; x.lessivage = $("#vp_les").value; x.note = $("#vp_note").value; for (const c of vgEphyCibles(S.f.pid)) if (!x.cibles.includes(c)) x.cibles.push(c); render(); toast("Cibles reprises : pensez à enregistrer."); },
   vgSaveParam: () => vgSaveParam(),
+  vgDerogSave: () => vgDerogSave(),
+  vgDerogImport: () => vgDerogImport(),
+  vgDerogDel: d => vgDerogDel(d.id),
   vgCible: d => { const x = S.f.x; x.persistance = $("#vp_per").value; x.lessivage = $("#vp_les").value; x.note = $("#vp_note").value; const i = x.cibles.indexOf(d.c); if (i >= 0) x.cibles.splice(i, 1); else x.cibles.push(d.c); render(); },
   vgRefresh: async () => { if (S.vg) S.vg.meteoAt = 0; try { await vgLoad(true); } catch (e) { toast(e.message, "err"); } render(); },
   oVha: d => { trtOrder().vha = String(d.v); render(); },
